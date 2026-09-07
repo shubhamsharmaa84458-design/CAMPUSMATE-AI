@@ -3,3 +3,11 @@
 body { margin: 0; min-width: 320px; min-height: 100vh; }
 button, input, select { font: inherit; }
 button { cursor: pointer; }
+
+@layer utilities {
+  @keyframes slide-left { from { transform: translateX(100%); } to { transform: translateX(0); } }
+  @keyframes slide-right { from { transform: translateX(-100%); } to { transform: translateX(0); } }
+  .slide-left { animation: slide-left 0.3s ease-out forwards; }
+  .slide-right { animation: slide-right 0.3s ease-out forwards; }
+}
+

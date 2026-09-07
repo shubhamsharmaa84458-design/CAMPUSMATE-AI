@@ -97,6 +97,36 @@ const defaultData = {
   finances: [],
 };
 
+// Shared navigation items and navigation helper
+export const navigationItems = [
+  ["dashboard", "Dashboard", LayoutDashboard],
+  ["subjects", "Subjects", BookOpen],
+  ["notes", "Chapter Notes", FileText],
+  ["attendance", "Attendance", CalendarDays],
+  ["planner", "Study Planner", CalendarDays],
+  ["assistant", "AI Assistant", Sparkles],
+  ["quiz", "Quiz", Brain],
+  ["analytics", "Analytics", BarChart3],
+  ["finances", "Finances", WalletCards],
+  ["roadmap", "Career Roadmap", Compass],
+];
+
+function navigateTo(targetId) {
+  const currentIdx = navigationItems.findIndex(([id]) => id === view);
+  const targetIdx = navigationItems.findIndex(([id]) => id === targetId);
+  const direction = targetIdx > currentIdx ? "slide-left" : "slide-right";
+  const wrapper = document.getElementById("page-wrapper");
+  if (wrapper) {
+    wrapper.classList.remove("slide-left", "slide-right");
+    // force reflow
+    wrapper.offsetWidth;
+    wrapper.classList.add(direction);
+    setTimeout(() => wrapper.classList.remove(direction), 350);
+  }
+  setView(targetId);
+}
+
+
 const uid = () =>
   Date.now().toString(36) + Math.random().toString(36).substring(2, 8);
 
@@ -428,7 +458,7 @@ function Auth({ onLogin }) {
    SIDEBAR
 ========================================================= */
 
-function Sidebar({ view, setView, user, logout }) {
+function Sidebar({ view, setView, user, logout, navigate }) {
   const [mobile, setMobile] = useState(false);
   const [overdueCount, setOverdueCount] = useState(0);
 
@@ -484,7 +514,7 @@ function Sidebar({ view, setView, user, logout }) {
               key={id}
               className={view === id ? "nav-item active" : "nav-item"}
               onClick={() => {
-                setView(id);
+                navigate(id);
                 setMobile(false);
               }}
             >
@@ -1872,7 +1902,7 @@ function Assistant({ data, updateData, user }) {
       // ensure streaming flag cleared
       try { updateChatMessage(aiId, () => ({ streaming: false })); } catch (e) {}
       if (!currentText.trim()) {
-        updateChatMessage(aiId, () => ({ text: "The AI service could not generate a response. Please try again later or check your AI configuration.", streaming: false }));
+        updateChatMessage(aiId, () => ({ text: "The AI service returned an empty response. Please try again.", streaming: false }));
       }
     } catch (err) {
       if (err?.name !== "AbortError") {
@@ -3269,9 +3299,10 @@ export default function App() {
         setView={setView}
         user={user}
         logout={logout}
+        navigate={navigateTo}
       />
 
-      <main className="main">{renderView()}</main>
+      <main className="main"><div id="page-wrapper" className="relative overflow-hidden">{renderView()}</div></main>
     </div>
   );
 }
