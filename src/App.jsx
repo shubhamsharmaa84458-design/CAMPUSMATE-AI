@@ -1872,7 +1872,7 @@ function Assistant({ data, updateData, user }) {
       // ensure streaming flag cleared
       try { updateChatMessage(aiId, () => ({ streaming: false })); } catch (e) {}
       if (!currentText.trim()) {
-        updateChatMessage(aiId, () => ({ text: "The AI service returned an empty response. Please try again.", streaming: false }));
+        updateChatMessage(aiId, () => ({ text: "The AI service could not generate a response. Please try again later or check your AI configuration.", streaming: false }));
       }
     } catch (err) {
       if (err?.name !== "AbortError") {
