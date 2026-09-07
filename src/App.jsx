@@ -3127,6 +3127,8 @@ export default function App() {
   const [data, setData] = useState(defaultData);
   const [view, setView] = useState("dashboard");
 
+  const touchStartX = useRef(null);
+
   function navigateTo(targetId) {
     const currentIdx = navigationItems.findIndex(([id]) => id === view);
     const targetIdx = navigationItems.findIndex(([id]) => id === targetId);
@@ -3141,6 +3143,29 @@ export default function App() {
       setTimeout(() => wrapper.classList.remove(direction), 350);
     }
     setView(targetId);
+  }
+
+  function handleTouchStart(e) {
+    // record X position of first touch point
+    touchStartX.current = e.touches[0].clientX;
+  }
+
+  function handleTouchEnd(e) {
+    if (touchStartX.current === null) return;
+    const deltaX = e.changedTouches[0].clientX - touchStartX.current;
+    touchStartX.current = null;
+    const THRESHOLD = 60; // px minimum swipe distance
+    if (Math.abs(deltaX) < THRESHOLD) return;
+    const currentIdx = navigationItems.findIndex(([id]) => id === view);
+    if (deltaX < 0) {
+      // swiped left → go to next page
+      const nextIdx = Math.min(currentIdx + 1, navigationItems.length - 1);
+      if (nextIdx !== currentIdx) navigateTo(navigationItems[nextIdx][0]);
+    } else {
+      // swiped right → go to previous page
+      const prevIdx = Math.max(currentIdx - 1, 0);
+      if (prevIdx !== currentIdx) navigateTo(navigationItems[prevIdx][0]);
+    }
   }
 
   useEffect(() => {
@@ -3303,7 +3328,7 @@ export default function App() {
         navigate={navigateTo}
       />
 
-      <main className="main"><div id="page-wrapper" className="relative overflow-hidden">{renderView()}</div></main>
+      <main className="main"><div id="page-wrapper" className="relative overflow-hidden" onTouchStart={handleTouchStart} onTouchEnd={handleTouchEnd}>{renderView()}</div></main>
     </div>
   );
 }
