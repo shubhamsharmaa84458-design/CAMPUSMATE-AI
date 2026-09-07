@@ -111,21 +111,6 @@ export const navigationItems = [
   ["roadmap", "Career Roadmap", Compass],
 ];
 
-function navigateTo(targetId) {
-  const currentIdx = navigationItems.findIndex(([id]) => id === view);
-  const targetIdx = navigationItems.findIndex(([id]) => id === targetId);
-  const direction = targetIdx > currentIdx ? "slide-left" : "slide-right";
-  const wrapper = document.getElementById("page-wrapper");
-  if (wrapper) {
-    wrapper.classList.remove("slide-left", "slide-right");
-    // force reflow
-    wrapper.offsetWidth;
-    wrapper.classList.add(direction);
-    setTimeout(() => wrapper.classList.remove(direction), 350);
-  }
-  setView(targetId);
-}
-
 
 const uid = () =>
   Date.now().toString(36) + Math.random().toString(36).substring(2, 8);
@@ -3141,6 +3126,22 @@ export default function App() {
   const [user, setUser] = useState(null);
   const [data, setData] = useState(defaultData);
   const [view, setView] = useState("dashboard");
+
+  function navigateTo(targetId) {
+    const currentIdx = navigationItems.findIndex(([id]) => id === view);
+    const targetIdx = navigationItems.findIndex(([id]) => id === targetId);
+    const direction = targetIdx > currentIdx ? "slide-left" : "slide-right";
+    const wrapper = document.getElementById("page-wrapper");
+    if (wrapper) {
+      wrapper.classList.remove("slide-left", "slide-right");
+      // force reflow so animation restarts
+      // eslint-disable-next-line @typescript-eslint/no-unused-expressions
+      wrapper.offsetWidth;
+      wrapper.classList.add(direction);
+      setTimeout(() => wrapper.classList.remove(direction), 350);
+    }
+    setView(targetId);
+  }
 
   useEffect(() => {
     (async () => {
