@@ -9,7 +9,10 @@ if (!DATABASE_URL) {
   process.exit(1);
 }
 
-const client = new Client({ connectionString: DATABASE_URL });
+const client = new Client({
+  connectionString: DATABASE_URL,
+  ssl: DATABASE_URL.includes('localhost') || DATABASE_URL.includes('127.0.0.1') ? false : { rejectUnauthorized: false },
+});
 
 async function run() {
   await client.connect();

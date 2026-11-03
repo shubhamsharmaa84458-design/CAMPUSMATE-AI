@@ -2301,7 +2301,15 @@ function Quiz({ data, updateData }) {
       });
       const contentType = response.headers.get("content-type") || "";
       if (!contentType.includes("application/json")) {
-        throw new Error("Quiz service returned an invalid response.");
+        const text = await response.text().catch(() => "");
+        console.warn("Quiz service returned non-JSON response:", response.status, text.slice(0, 150));
+        if (response.status === 401) {
+          throw new Error("Your session has expired. Please sign in again.");
+        }
+        if (response.status === 502 || response.status === 503 || response.status === 504) {
+          throw new Error("Quiz service is waking up or temporarily unavailable. Please retry in a few seconds.");
+        }
+        throw new Error("Quiz service returned an invalid response. Please try again.");
       }
 
       const payload = await response.json();
