@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: campusmate-ai
+    name: EduNova-AI
     runtime: node
     plan: free
     buildCommand: npm ci --include=dev && npm ci --prefix server && npm run build
