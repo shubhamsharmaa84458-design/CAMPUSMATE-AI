@@ -276,6 +276,11 @@ function Auth({ onLogin }) {
         return;
       }
 
+      if (/\p{N}/u.test(name)) {
+        setError("Numbers are not allowed in the username.");
+        return;
+      }
+
       if (password.length < 4) {
         setError("Password must contain at least 4 characters.");
         return;
