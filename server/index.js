@@ -5,6 +5,7 @@ import fetch from "node-fetch";
 import { MongoClient } from 'mongodb';
 import rateLimit from "express-rate-limit";
 import fs from "fs";
+import os from "os";
 import jwt from "jsonwebtoken";
 import bcrypt from "bcryptjs";
 import path from "path";
@@ -12,6 +13,8 @@ import { fileURLToPath } from "url";
 import multer from "multer";
 import nodemailer from "nodemailer";
 import { PDFParse } from "pdf-parse";
+import { createWorker } from "tesseract.js";
+import englishLanguageData from "@tesseract.js-data/eng";
 import { inflateSync } from "zlib";
 import { createHash, createHmac, randomInt, timingSafeEqual } from "crypto";
 
@@ -249,6 +252,7 @@ function splitSyllabusTopics(topicNames) {
 }
 
 async function parseSyllabusWithAI(text) {
+  if (!hasGeminiKey && !hasOpenAIKey) return [];
   const prompt = `Extract every subject/course from this syllabus. Return only valid JSON in this exact shape:
 {"subjects":[{"name":"Subject name","code":"COURSE CODE","topics":["topic 1","topic 2"]}]}
 Each comma-, semicolon-, or pipe-separated item must be a separate topic string. Never combine multiple topics into one array item. Do not include university metadata, semesters, credits, headings, or explanations. If a code or topics are unavailable, use an empty string or empty array.
@@ -330,10 +334,81 @@ async function extractPdfText(buffer, kind = 'syllabus') {
   }
   const rawText = extractRawPdfText(buffer);
   if (isUsablePdfText(rawText)) return rawText;
-  const aiText = await extractPdfWithGemini(buffer, kind);
+  let aiText = '';
+  try {
+    aiText = await extractPdfWithGemini(buffer, kind);
+  } catch (error) {
+    if (error.statusCode !== 429) throw error;
+    console.warn('[PDF] AI text extraction was rate-limited; trying local OCR.');
+  }
   if (isUsablePdfText(aiText)) return aiText;
-  const openAiText = await extractPdfWithOpenAI(buffer, kind);
-  return isUsablePdfText(openAiText) ? openAiText : '';
+  let openAiText = '';
+  try {
+    openAiText = await extractPdfWithOpenAI(buffer, kind);
+  } catch (error) {
+    if (error.statusCode !== 429) throw error;
+    console.warn('[PDF] OpenAI text extraction was rate-limited; trying local OCR.');
+  }
+  if (isUsablePdfText(openAiText)) return openAiText;
+  const ocrText = await extractPdfWithLocalOcr(buffer);
+  return isUsablePdfText(ocrText) ? ocrText : '';
+}
+
+const MAX_OCR_PAGES = 30;
+let localOcrWorkerPromise;
+
+async function getLocalOcrWorker() {
+  if (!localOcrWorkerPromise) {
+    const cachePath = path.join(os.tmpdir(), 'edunova-ai-ocr-cache');
+    fs.mkdirSync(cachePath, { recursive: true });
+    localOcrWorkerPromise = createWorker('eng', 1, {
+      langPath: englishLanguageData.langPath,
+      cachePath,
+      gzip: englishLanguageData.gzip,
+      cacheMethod: 'write',
+      logger: () => {},
+    });
+    localOcrWorkerPromise.catch(() => {
+      localOcrWorkerPromise = null;
+    });
+  }
+  return localOcrWorkerPromise;
+}
+
+async function extractPdfWithLocalOcr(buffer) {
+  const parser = new PDFParse({ data: buffer });
+  try {
+    const info = await parser.getInfo();
+    if (info.total > MAX_OCR_PAGES) {
+      const error = new Error(`Scanned PDFs are limited to ${MAX_OCR_PAGES} pages per upload. Split the PDF and upload each part separately.`);
+      error.statusCode = 413;
+      throw error;
+    }
+    const screenshots = await parser.getScreenshot({
+      desiredWidth: 1500,
+      imageBuffer: true,
+      imageDataUrl: false,
+    });
+    if (!screenshots.pages.length) return '';
+
+    let worker;
+    try {
+      worker = await getLocalOcrWorker();
+      const pages = [];
+      for (const page of screenshots.pages) {
+        const result = await worker.recognize(Buffer.from(page.data));
+        if (result.data.text?.trim()) pages.push(result.data.text.trim());
+      }
+      return pages.join('\n');
+    } catch (error) {
+      console.error('[PDF] Local OCR failed:', error.message || error);
+      const ocrError = new Error('Scanned PDF text recognition is temporarily unavailable. Please try again or upload a text-based PDF.');
+      ocrError.statusCode = 503;
+      throw ocrError;
+    }
+  } finally {
+    await parser.destroy();
+  }
 }
 
 function isUsablePdfText(text) {
@@ -1183,7 +1258,7 @@ app.post('/api/pdf-extract', authMiddleware, upload.single('pdf'), async (req, r
     if (!req.file) return res.status(400).json({ error: 'A PDF file is required' });
     const kind = req.body?.kind === 'notes' ? 'notes' : 'syllabus';
     const text = await extractPdfText(req.file.buffer, kind);
-    if (!text) return res.status(422).json({ error: 'No readable text was found. For scanned/image PDFs, configure GEMINI_API_KEY or OPENAI_API_KEY for OCR.' });
+    if (!text) return res.status(422).json({ error: 'No readable text was found. Make sure the pages are clear and upright; configure an AI provider for handwritten or non-English scans.' });
     const subjects = kind === 'syllabus' ? await parseSyllabusWithAI(text) : [];
     return res.json({
       name: req.file.originalname,
@@ -1194,7 +1269,7 @@ app.post('/api/pdf-extract', authMiddleware, upload.single('pdf'), async (req, r
   } catch (error) {
     console.error('PDF extraction failed:', error);
     return res.status(error.statusCode || 422).json({
-      error: error.statusCode === 429
+      error: [413, 429, 503].includes(error.statusCode)
         ? error.message
         : 'Unable to read this PDF. Please use a text-based PDF.',
     });

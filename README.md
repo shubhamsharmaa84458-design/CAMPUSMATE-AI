@@ -35,6 +35,10 @@ The server API health endpoint is available at `http://localhost:5174/api/health
 For a production-like single-origin setup, build with `npm run build`; the
 Express server serves the generated `dist` directory.
 
+Syllabus and study-notes PDF uploads extract embedded text first and use bundled
+English OCR for scanned pages, so OCR does not require an external AI key. Scanned
+PDF uploads are limited to 30 pages; split larger scanned documents before uploading.
+
 ## Deployment
 
 `render.yaml` configures the Render web service. Set the required AI provider
