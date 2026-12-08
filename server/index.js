@@ -387,6 +387,7 @@ async function extractPdfWithGemini(buffer, kind = 'syllabus') {
     ? 'Extract all readable text from this chapter or study-notes PDF. Preserve headings, numbered lists, formulas when possible, and the original order. Return only the extracted text with no commentary.'
     : 'Read this syllabus PDF. Return all visible subjects and their chapter/unit/topic names using exactly this format, with no commentary: SUBJECT: <subject name> followed by one or more TOPIC: <topic name> lines. Include every subject and topic you can read.';
   const models = await getGeminiModels();
+  let rateLimited = false;
   for (const model of models) {
     try {
       const response = await requestProvider('gemini', `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(GEMINI_KEY)}`, {
@@ -402,6 +403,7 @@ async function extractPdfWithGemini(buffer, kind = 'syllabus') {
         }),
       }, 'extractPdfWithGemini');
       if (response.status === 429) {
+        rateLimited = true;
         console.warn('[AI] Gemini quota exhausted during PDF extraction; falling back to OpenAI');
         break;
       }
@@ -412,6 +414,11 @@ async function extractPdfWithGemini(buffer, kind = 'syllabus') {
     } catch (error) {
       console.error(`Gemini PDF extraction failed with ${model}:`, error);
     }
+  }
+  if (rateLimited && !hasOpenAIKey) {
+    const error = new Error('PDF text extraction is temporarily rate-limited. Please try again later.');
+    error.statusCode = 429;
+    throw error;
   }
   return '';
 }
@@ -458,7 +465,13 @@ async function extractPdfWithOpenAI(buffer, kind = 'syllabus') {
       }),
     }, 'extractPdfWithOpenAI');
     if (!response.ok) {
-      console.error('OpenAI PDF extraction failed:', response.status, await response.text());
+      const details = await response.text();
+      console.error('OpenAI PDF extraction failed:', response.status, details);
+      if (response.status === 429) {
+        const error = new Error('PDF text extraction is temporarily rate-limited. Please try again later.');
+        error.statusCode = 429;
+        throw error;
+      }
       return '';
     }
     const payload = await response.json();
@@ -469,6 +482,7 @@ async function extractPdfWithOpenAI(buffer, kind = 'syllabus') {
       ?.trim() || '';
   } catch (error) {
     console.error('OpenAI PDF extraction failed:', error);
+    if (error.statusCode === 429) throw error;
     return '';
   }
 }
@@ -880,8 +894,25 @@ function summarizeFinanceTransactions(transactions) {
   return summary;
 }
 
-// rate limiter (per IP by default)
-const limiter = rateLimit({ windowMs: 15*60*1000, max: 300 });
+// Limit authenticated requests per account and unauthenticated requests per IP.
+const limiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 300,
+  keyGenerator: (req) => {
+    const token = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+    if (token) {
+      try {
+        const payload = jwt.verify(token, JWT_SECRET);
+        if (typeof payload.email === 'string' && payload.email.trim()) {
+          return `user:${payload.email.trim().toLowerCase()}`;
+        }
+      } catch {
+        // Invalid tokens are handled by the route's authentication middleware.
+      }
+    }
+    return req.ip || 'anonymous';
+  },
+});
 app.use('/api', limiter);
 const passwordResetRequestLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -1154,7 +1185,11 @@ app.post('/api/pdf-extract', authMiddleware, upload.single('pdf'), async (req, r
     });
   } catch (error) {
     console.error('PDF extraction failed:', error);
-    return res.status(422).json({ error: 'Unable to read this PDF. Please use a text-based PDF.' });
+    return res.status(error.statusCode || 422).json({
+      error: error.statusCode === 429
+        ? error.message
+        : 'Unable to read this PDF. Please use a text-based PDF.',
+    });
   }
 });
 
