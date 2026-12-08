@@ -599,9 +599,11 @@ function parseSyllabusText(text) {
 // Database integration (optional). If DATABASE_URL is set the server will use Postgres for users/messages.
 let dbClient = null;
 let useDb = false;
+let databaseState = process.env.DATABASE_URL ? 'connecting' : 'file';
 async function initDb() {
   const url = process.env.DATABASE_URL;
   if (!url) {
+    databaseState = 'file';
     if (process.env.NODE_ENV === 'production') console.warn('DATABASE_URL is missing; production data will not survive redeploys.');
     return;
   }
@@ -675,9 +677,12 @@ async function initDb() {
     `);
     await dbClient.query("ALTER TABLE finance_transactions ADD COLUMN IF NOT EXISTS source_type TEXT NOT NULL DEFAULT 'manual'");
     useDb = true;
+    databaseState = 'postgres';
     console.log('Connected to DATABASE');
   } catch (error) {
     dbClient = null;
+    useDb = false;
+    databaseState = 'unavailable';
     try {
       await pool.end();
     } catch (closeError) {
@@ -967,8 +972,17 @@ app.get('/api/health', (req, res) => {
     aiConfigured: hasGeminiKey || hasOpenAIKey,
     provider: hasGeminiKey ? 'gemini' : hasOpenAIKey ? 'openai' : null,
     model: hasGeminiKey ? GEMINI_MODEL : OPENAI_MODEL,
-    database: useDb ? 'postgres' : 'file',
+    database: databaseState,
   });
+});
+
+app.use('/api', (req, res, next) => {
+  if (databaseState === 'unavailable') {
+    return res.status(503).json({
+      error: 'The database is temporarily unavailable. Check the DATABASE_URL configuration and try again.',
+    });
+  }
+  return next();
 });
 
 // Auth helper
@@ -2290,13 +2304,12 @@ const port = process.env.PORT || 5174;
 async function startServer() {
   try {
     await initDb();
-    app.listen(port, () => {
-      console.log(`EduNova AI server running on http://localhost:${port}`);
-    });
   } catch (error) {
-    console.error('[DB] Database initialization failed; server will not start:', error.message || error);
-    process.exitCode = 1;
+    console.error('[DB] Database initialization failed; starting in database-unavailable mode:', error.message || error);
   }
+  app.listen(port, () => {
+    console.log(`EduNova AI server running on http://localhost:${port}`);
+  });
 }
 
 startServer();
