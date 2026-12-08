@@ -1040,10 +1040,11 @@ function Empty({ icon, title, text, action }) {
    SUBJECTS
 ========================================================= */
 
-function Subjects({ data, updateData }) {
+function Subjects({ data, updateData, persistStudyData }) {
   const [showAdd, setShowAdd] = useState(false);
   const [selected, setSelected] = useState(null);
   const [query, setQuery] = useState("");
+  const [saveError, setSaveError] = useState("");
 
   const [name, setName] = useState("");
   const [code, setCode] = useState("");
@@ -1063,7 +1064,18 @@ function Subjects({ data, updateData }) {
       .includes(query.trim().toLowerCase())
   );
 
-  function addSubject(e) {
+  async function saveSubjects(subjects) {
+    setSaveError("");
+    try {
+      await persistStudyData({ ...data, subjects });
+      return true;
+    } catch (error) {
+      setSaveError(error.message || "Unable to save subject changes");
+      return false;
+    }
+  }
+
+  async function addSubject(e) {
     e.preventDefault();
 
     if (!name.trim()) return;
@@ -1075,23 +1087,17 @@ function Subjects({ data, updateData }) {
       topics: [],
     };
 
-    updateData({
-      ...data,
-      subjects: [...data.subjects, subject],
-    });
+    if (!await saveSubjects([...data.subjects, subject])) return;
 
     setName("");
     setCode("");
     setShowAdd(false);
   }
 
-  function deleteSubject(id) {
+  async function deleteSubject(id) {
     if (!confirm("Delete this subject?")) return;
 
-    updateData({
-      ...data,
-      subjects: data.subjects.filter((s) => s.id !== id),
-    });
+    if (!await saveSubjects(data.subjects.filter((s) => s.id !== id))) return;
 
     if (selected?.id === id) setSelected(null);
   }
@@ -1103,12 +1109,12 @@ function Subjects({ data, updateData }) {
           <h1>Subjects & Syllabus</h1>
           <p>Organize your syllabus and track mastery topic by topic.</p>
         </div>
-
         <Button onClick={() => setShowAdd(true)}>
           <Plus size={16} />
           Add subject
         </Button>
       </div>
+      {saveError && <div className="error">{saveError}</div>}
 
       <div className="subjects-overview">
         <div>
@@ -1254,6 +1260,7 @@ function Subjects({ data, updateData }) {
           subject={selected}
           data={data}
           updateData={updateData}
+          persistStudyData={persistStudyData}
           close={() => setSelected(null)}
         />
       )}
@@ -1261,10 +1268,22 @@ function Subjects({ data, updateData }) {
   );
 }
 
-function TopicModal({ subject, data, updateData, close }) {
+function TopicModal({ subject, data, persistStudyData, close }) {
   const [topic, setTopic] = useState("");
+  const [saveError, setSaveError] = useState("");
 
-  function addTopic(e) {
+  async function saveTopics(subjects) {
+    setSaveError("");
+    try {
+      await persistStudyData({ ...data, subjects });
+      return true;
+    } catch (error) {
+      setSaveError(error.message || "Unable to save topic changes");
+      return false;
+    }
+  }
+
+  async function addTopic(e) {
     e.preventDefault();
 
     if (!topic.trim()) return;
@@ -1281,7 +1300,7 @@ function TopicModal({ subject, data, updateData, close }) {
         : s
     );
 
-    updateData({ ...data, subjects });
+    if (!await saveTopics(subjects)) return;
     setTopic("");
   }
 
@@ -1300,7 +1319,7 @@ function TopicModal({ subject, data, updateData, close }) {
     updateData({ ...data, subjects });
   }
 
-  function deleteTopic(id) {
+  async function deleteTopic(id) {
     const subjects = data.subjects.map((s) =>
       s.id === subject.id
         ? {
@@ -1310,7 +1329,7 @@ function TopicModal({ subject, data, updateData, close }) {
         : s
     );
 
-    updateData({ ...data, subjects });
+    await saveTopics(subjects);
   }
 
   const currentSubject =
@@ -1318,6 +1337,7 @@ function TopicModal({ subject, data, updateData, close }) {
 
   return (
     <Modal title={`${currentSubject.name} topics`} close={close}>
+      {saveError && <div className="error">{saveError}</div>}
       <form onSubmit={addTopic} className="add-topic">
         <input
           value={topic}
@@ -3366,6 +3386,29 @@ export default function App() {
     }
   }
 
+  async function persistStudyData(newData) {
+    const token = localStorage.getItem("campusmate_token");
+    if (token) {
+      const response = await fetch("/api/me/study-data", {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          subjects: newData.subjects,
+          notes: newData.notes || [],
+          syllabus: newData.syllabus || null,
+        }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload.error || "Unable to save study changes");
+    }
+
+    setData(newData);
+    if (user) saveUserData(user.email, newData);
+  }
+
   if (!user) {
     return <Auth onLogin={login} />;
   }
@@ -3374,7 +3417,7 @@ export default function App() {
     switch (view) {
       case "subjects":
         return (
-          <Subjects data={data} updateData={updateData} />
+          <Subjects data={data} updateData={updateData} persistStudyData={persistStudyData} />
         );
 
       case "notes":
