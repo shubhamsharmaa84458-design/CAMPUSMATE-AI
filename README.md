@@ -38,9 +38,17 @@ Express server serves the generated `dist` directory.
 ## Deployment
 
 `render.yaml` configures the Render web service. Set the required AI provider
-key in the service environment; configure `DATABASE_URL` for persistent
-PostgreSQL storage. Render generates `JWT_SECRET` for the service. Add the SMTP
-settings as Render secrets to enable email OTP password resets.
+key in the service environment. For persistent storage, create a free MongoDB
+Atlas M0 cluster and configure `MONGODB_URI` in Render with the cluster's
+connection string; keep the URI private. Set Atlas network access to allow
+connections from Render, and use a database user with only the required
+database access. `MONGODB_DATABASE` defaults to `edunova_ai`. Render generates
+`JWT_SECRET` for the service. Add the SMTP settings as Render secrets to enable
+email OTP password resets.
+
+Existing PostgreSQL records are not automatically copied to MongoDB. If an
+account is missing from the new database, register it again after MongoDB is
+connected.
 
 ## Password reset
 

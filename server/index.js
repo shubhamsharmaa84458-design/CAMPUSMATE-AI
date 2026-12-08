@@ -2,7 +2,7 @@ import express from "express";
 import cors from "cors";
 import dotenv from "dotenv";
 import fetch from "node-fetch";
-import { Pool } from 'pg';
+import { MongoClient } from 'mongodb';
 import rateLimit from "express-rate-limit";
 import fs from "fs";
 import jwt from "jsonwebtoken";
@@ -174,23 +174,25 @@ function quizCacheKey(topics, materials) {
 async function loadCachedQuizQuestions(cacheKey) {
   if (!useDb || !dbClient) return [];
   try {
-    const result = await dbClient.query('SELECT questions FROM quiz_questions WHERE cache_key = $1', [cacheKey]);
-    return Array.isArray(result.rows[0]?.questions) ? result.rows[0].questions : [];
+    const result = await dbClient.collection('quiz_questions').findOne({ cache_key: cacheKey });
+    return Array.isArray(result?.questions) ? result.questions : [];
   } catch (error) {
-    console.warn('[DB] loadCachedQuizQuestions error:', error.message || error);
-    return [];
+    console.error('[DB] loadCachedQuizQuestions failed:', error.message || error);
+    throw error;
   }
 }
 
 async function saveCachedQuizQuestions(cacheKey, questions) {
   if (!useDb || !dbClient || !questions.length) return;
   try {
-    await dbClient.query(
-      'INSERT INTO quiz_questions(cache_key, questions, updated_at) VALUES($1, $2, NOW()) ON CONFLICT (cache_key) DO UPDATE SET questions = $2, updated_at = NOW()',
-      [cacheKey, JSON.stringify(questions)]
+    await dbClient.collection('quiz_questions').updateOne(
+      { cache_key: cacheKey },
+      { $set: { questions, updated_at: new Date() } },
+      { upsert: true }
     );
   } catch (error) {
-    console.warn('[DB] saveCachedQuizQuestions error:', error.message || error);
+    console.error('[DB] saveCachedQuizQuestions failed:', error.message || error);
+    throw error;
   }
 }
 
@@ -198,10 +200,11 @@ async function loadQuizHistoryForEmail(email) {
   const key = (email || '').trim().toLowerCase();
   if (useDb && dbClient) {
     try {
-      const result = await dbClient.query('SELECT questions FROM quiz_history WHERE email = $1', [key]);
-      return result.rows[0]?.questions || [];
+      const result = await dbClient.collection('quiz_history').findOne({ email: key });
+      return result?.questions || [];
     } catch (error) {
-      console.warn('[DB] loadQuizHistoryForEmail error; falling back to local file:', error.message || error);
+      console.error('[DB] loadQuizHistoryForEmail failed:', error.message || error);
+      throw error;
     }
   }
   return loadQuizHistory()[key] || [];
@@ -211,13 +214,15 @@ async function saveQuizHistoryForEmail(email, questions) {
   const key = (email || '').trim().toLowerCase();
   if (useDb && dbClient) {
     try {
-      await dbClient.query(
-        'INSERT INTO quiz_history(email, questions, updated_at) VALUES($1, $2, NOW()) ON CONFLICT (email) DO UPDATE SET questions = $2, updated_at = NOW()',
-        [key, JSON.stringify(questions)]
+      await dbClient.collection('quiz_history').updateOne(
+        { email: key },
+        { $set: { questions, updated_at: new Date() } },
+        { upsert: true }
       );
       return;
     } catch (error) {
-      console.warn('[DB] saveQuizHistoryForEmail error; falling back to local file:', error.message || error);
+      console.error('[DB] saveQuizHistoryForEmail failed:', error.message || error);
+      throw error;
     }
   }
   const history = loadQuizHistory();
@@ -596,97 +601,43 @@ function parseSyllabusText(text) {
   }
 }
 
-// Database integration (optional). If DATABASE_URL is set the server will use Postgres for users/messages.
+// MongoDB is optional locally; Render should set MONGODB_URI for persistent storage.
 let dbClient = null;
 let useDb = false;
-let databaseState = process.env.DATABASE_URL ? 'connecting' : 'file';
+let databaseState = process.env.MONGODB_URI ? 'connecting' : 'file';
 async function initDb() {
-  const url = process.env.DATABASE_URL;
-  if (!url) {
+  const uri = process.env.MONGODB_URI;
+  if (!uri) {
     databaseState = 'file';
-    if (process.env.NODE_ENV === 'production') console.warn('DATABASE_URL is missing; production data will not survive redeploys.');
+    if (process.env.NODE_ENV === 'production') console.warn('MONGODB_URI is missing; production data will not survive redeploys.');
     return;
   }
-  const pool = new Pool({
-    connectionString: url,
-    ssl: url.includes('localhost') || url.includes('127.0.0.1') ? false : { rejectUnauthorized: false },
-    max: 10,
-    idleTimeoutMillis: 30000,
-    connectionTimeoutMillis: 5000,
-  });
-  pool.on('error', (err) => {
-    console.warn('[DB] Unexpected error on idle PostgreSQL client:', err.message || err);
-  });
-  dbClient = pool;
+  const client = new MongoClient(uri, { serverSelectionTimeoutMS: 10000 });
 
   try {
-    await dbClient.query('SELECT 1');
-    await dbClient.query(`
-      CREATE TABLE IF NOT EXISTS users (
-        email TEXT PRIMARY KEY,
-        name TEXT NOT NULL,
-        course TEXT NOT NULL DEFAULT '',
-        subjects JSONB NOT NULL DEFAULT '[]',
-        notes JSONB NOT NULL DEFAULT '[]',
-        syllabus JSONB,
-        password_hash TEXT NOT NULL,
-        created_at TIMESTAMP DEFAULT NOW()
-      );
-    `);
-    await dbClient.query("ALTER TABLE users ADD COLUMN IF NOT EXISTS course TEXT NOT NULL DEFAULT ''");
-    await dbClient.query("ALTER TABLE users ADD COLUMN IF NOT EXISTS subjects JSONB NOT NULL DEFAULT '[]'");
-    await dbClient.query("ALTER TABLE users ADD COLUMN IF NOT EXISTS notes JSONB NOT NULL DEFAULT '[]'");
-    await dbClient.query("ALTER TABLE users ADD COLUMN IF NOT EXISTS syllabus JSONB");
-    await dbClient.query(`
-      CREATE TABLE IF NOT EXISTS messages (
-        email TEXT PRIMARY KEY,
-        chat JSONB,
-        updated_at TIMESTAMP DEFAULT NOW()
-      );
-    `);
-    await dbClient.query(`
-      CREATE TABLE IF NOT EXISTS quiz_history (
-        email TEXT PRIMARY KEY,
-        questions JSONB NOT NULL DEFAULT '[]',
-        updated_at TIMESTAMP DEFAULT NOW()
-      );
-    `);
-    await dbClient.query(`
-      CREATE TABLE IF NOT EXISTS quiz_questions (
-        cache_key TEXT PRIMARY KEY,
-        questions JSONB NOT NULL DEFAULT '[]',
-        updated_at TIMESTAMP DEFAULT NOW()
-      );
-    `);
-    await dbClient.query(`
-      CREATE TABLE IF NOT EXISTS finance_transactions (
-        id TEXT PRIMARY KEY,
-        email TEXT NOT NULL,
-        type TEXT NOT NULL CHECK (type IN ('income', 'expense', 'lent', 'borrowed')),
-        amount NUMERIC NOT NULL CHECK (amount >= 0),
-        counterparty_name TEXT NOT NULL DEFAULT '',
-        payment_mode TEXT NOT NULL,
-        category TEXT NOT NULL DEFAULT '',
-        note TEXT NOT NULL DEFAULT '',
-        transaction_date DATE NOT NULL,
-        status TEXT NOT NULL DEFAULT 'settled' CHECK (status IN ('pending', 'settled')),
-        recurring BOOLEAN NOT NULL DEFAULT FALSE,
-        source_type TEXT NOT NULL DEFAULT 'manual' CHECK (source_type IN ('manual', 'screenshot')),
-        created_at TIMESTAMP NOT NULL DEFAULT NOW()
-      );
-    `);
-    await dbClient.query("ALTER TABLE finance_transactions ADD COLUMN IF NOT EXISTS source_type TEXT NOT NULL DEFAULT 'manual'");
+    await client.connect();
+    const database = client.db(process.env.MONGODB_DATABASE || 'edunova_ai');
+    await database.command({ ping: 1 });
+    await Promise.all([
+      database.collection('users').createIndex({ email: 1 }, { unique: true }),
+      database.collection('messages').createIndex({ email: 1 }, { unique: true }),
+      database.collection('quiz_history').createIndex({ email: 1 }, { unique: true }),
+      database.collection('quiz_questions').createIndex({ cache_key: 1 }, { unique: true }),
+      database.collection('finance_transactions').createIndex({ email: 1, id: 1 }, { unique: true }),
+      database.collection('finance_transactions').createIndex({ email: 1, date: -1, createdAt: -1 }),
+    ]);
+    dbClient = database;
     useDb = true;
-    databaseState = 'postgres';
-    console.log('Connected to DATABASE');
+    databaseState = 'mongodb';
+    console.log('Connected to MongoDB');
   } catch (error) {
     dbClient = null;
     useDb = false;
     databaseState = 'unavailable';
     try {
-      await pool.end();
+      await client.close();
     } catch (closeError) {
-      console.error('[DB] Failed to close PostgreSQL pool after initialization error:', closeError.message || closeError);
+      console.error('[DB] Failed to close MongoDB client after initialization error:', closeError.message || closeError);
     }
     throw error;
   }
@@ -696,9 +647,16 @@ async function getUserByEmail(email) {
   const key = (email || '').trim().toLowerCase();
   if (useDb && dbClient) {
     try {
-      const r = await dbClient.query('SELECT email, name, course, subjects, notes, syllabus, password_hash FROM users WHERE email = $1', [key]);
-      if (!r.rows.length) return null;
-      return { email: r.rows[0].email, name: r.rows[0].name, course: r.rows[0].course || '', subjects: r.rows[0].subjects || [], notes: r.rows[0].notes || [], syllabus: r.rows[0].syllabus || null, passwordHash: r.rows[0].password_hash };
+      const user = await dbClient.collection('users').findOne({ email: key }, { projection: { _id: 0 } });
+      if (!user) return null;
+      return {
+        ...user,
+        course: user.course || '',
+        subjects: user.subjects || [],
+        notes: user.notes || [],
+        syllabus: user.syllabus || null,
+        passwordHash: user.passwordHash || user.password_hash,
+      };
     } catch (err) {
       console.error('[DB] getUserByEmail failed:', err.message || err);
       throw err;
@@ -712,10 +670,21 @@ async function createUserRecord(email, name, course, subjects, passwordHash) {
   const key = (email || '').trim().toLowerCase();
   if (useDb && dbClient) {
     try {
-      await dbClient.query('INSERT INTO users(email, name, course, subjects, password_hash) VALUES($1,$2,$3,$4,$5) ON CONFLICT (email) DO NOTHING', [key, name, course, JSON.stringify(subjects), passwordHash]);
-      return { email: key, name, course, subjects };
+      const created = {
+        email: key,
+        name,
+        course,
+        subjects,
+        notes: [],
+        syllabus: null,
+        passwordHash,
+        createdAt: new Date(),
+      };
+      await dbClient.collection('users').insertOne(created);
+      return created;
     } catch (err) {
-      console.warn('[DB] createUserRecord error; falling back to file storage:', err.message || err);
+      console.error('[DB] createUserRecord failed:', err.message || err);
+      throw err;
     }
   }
 
@@ -729,13 +698,14 @@ async function updateUserStudyData(email, { subjects, notes, syllabus }) {
   const key = (email || '').trim().toLowerCase();
   if (useDb && dbClient) {
     try {
-      await dbClient.query(
-        'UPDATE users SET subjects = $1, notes = $2, syllabus = $3 WHERE email = $4',
-        [JSON.stringify(subjects), JSON.stringify(notes), syllabus ? JSON.stringify(syllabus) : null, key]
+      await dbClient.collection('users').updateOne(
+        { email: key },
+        { $set: { subjects, notes, syllabus: syllabus || null } }
       );
       return;
     } catch (err) {
-      console.warn('[DB] updateUserStudyData error; falling back to file storage:', err.message || err);
+      console.error('[DB] updateUserStudyData failed:', err.message || err);
+      throw err;
     }
   }
   const users = loadAllUsers();
@@ -750,10 +720,11 @@ async function updateUserPassword(email, passwordHash) {
   const key = (email || '').trim().toLowerCase();
   if (useDb && dbClient) {
     try {
-      const result = await dbClient.query('UPDATE users SET password_hash = $1 WHERE email = $2', [passwordHash, key]);
-      return result.rowCount > 0;
+      const result = await dbClient.collection('users').updateOne({ email: key }, { $set: { passwordHash } });
+      return result.matchedCount > 0;
     } catch (error) {
-      console.warn('[DB] updateUserPassword error; falling back to file storage:', error.message || error);
+      console.error('[DB] updateUserPassword failed:', error.message || error);
+      throw error;
     }
   }
   const users = loadAllUsers();
@@ -767,10 +738,15 @@ async function saveMessagesForEmail(email, chat) {
   const key = (email || '').trim().toLowerCase();
   if (useDb && dbClient) {
     try {
-      await dbClient.query('INSERT INTO messages(email, chat, updated_at) VALUES($1,$2,NOW()) ON CONFLICT (email) DO UPDATE SET chat = $2, updated_at = NOW()', [key, JSON.stringify(chat)]);
+      await dbClient.collection('messages').updateOne(
+        { email: key },
+        { $set: { chat, updatedAt: new Date() } },
+        { upsert: true }
+      );
       return;
     } catch (err) {
-      console.warn('[DB] saveMessagesForEmail error; falling back to file storage:', err.message || err);
+      console.error('[DB] saveMessagesForEmail failed:', err.message || err);
+      throw err;
     }
   }
   const all = loadAllMessages();
@@ -782,11 +758,11 @@ async function loadMessagesForEmail(email) {
   const key = (email || '').trim().toLowerCase();
   if (useDb && dbClient) {
     try {
-      const r = await dbClient.query('SELECT chat FROM messages WHERE email = $1', [key]);
-      if (!r.rows.length) return [];
-      return r.rows[0].chat || [];
+      const result = await dbClient.collection('messages').findOne({ email: key });
+      return result?.chat || [];
     } catch (err) {
-      console.warn('[DB] loadMessagesForEmail error; falling back to file storage:', err.message || err);
+      console.error('[DB] loadMessagesForEmail failed:', err.message || err);
+      throw err;
     }
   }
 
@@ -824,10 +800,13 @@ async function listFinanceTransactions(email) {
   const key = (email || '').trim().toLowerCase();
   if (useDb && dbClient) {
     try {
-      const result = await dbClient.query('SELECT id, type, amount, counterparty_name, payment_mode, category, note, transaction_date, status, recurring, source_type, created_at FROM finance_transactions WHERE email = $1 ORDER BY transaction_date DESC, created_at DESC', [key]);
-      return result.rows.map((row) => ({ id: row.id, type: row.type, amount: Number(row.amount), counterpartyName: row.counterparty_name, paymentMode: row.payment_mode, category: row.category, note: row.note, date: String(row.transaction_date).slice(0, 10), status: row.status, recurring: row.recurring, sourceType: row.source_type, createdAt: row.created_at }));
+      return await dbClient.collection('finance_transactions')
+        .find({ email: key }, { projection: { _id: 0, email: 0 } })
+        .sort({ date: -1, createdAt: -1 })
+        .toArray();
     } catch (err) {
-      console.warn('[DB] listFinanceTransactions error; falling back to file storage:', err.message || err);
+      console.error('[DB] listFinanceTransactions failed:', err.message || err);
+      throw err;
     }
   }
   return (loadFinance()[key] || []).sort((a, b) => `${b.date}${b.createdAt}`.localeCompare(`${a.date}${a.createdAt}`));
@@ -837,14 +816,15 @@ async function saveFinanceTransaction(email, transaction) {
   const key = (email || '').trim().toLowerCase();
   if (useDb && dbClient) {
     try {
-      await dbClient.query(`INSERT INTO finance_transactions
-        (id, email, type, amount, counterparty_name, payment_mode, category, note, transaction_date, status, recurring, source_type, created_at)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
-        ON CONFLICT (id) DO UPDATE SET type=$3, amount=$4, counterparty_name=$5, payment_mode=$6, category=$7, note=$8, transaction_date=$9, status=$10, recurring=$11, source_type=$12`,
-      [transaction.id, key, transaction.type, transaction.amount, transaction.counterpartyName, transaction.paymentMode, transaction.category, transaction.note, transaction.date, transaction.status, transaction.recurring, transaction.sourceType, transaction.createdAt]);
+      await dbClient.collection('finance_transactions').updateOne(
+        { id: transaction.id, email: key },
+        { $set: { ...transaction, email: key } },
+        { upsert: true }
+      );
       return transaction;
     } catch (err) {
-      console.warn('[DB] saveFinanceTransaction error; falling back to file storage:', err.message || err);
+      console.error('[DB] saveFinanceTransaction failed:', err.message || err);
+      throw err;
     }
   }
   const all = loadFinance();
@@ -858,10 +838,11 @@ async function deleteFinanceTransaction(email, id) {
   const key = (email || '').trim().toLowerCase();
   if (useDb && dbClient) {
     try {
-      const result = await dbClient.query('DELETE FROM finance_transactions WHERE id = $1 AND email = $2', [id, key]);
-      return result.rowCount > 0;
+      const result = await dbClient.collection('finance_transactions').deleteOne({ id, email: key });
+      return result.deletedCount > 0;
     } catch (err) {
-      console.warn('[DB] deleteFinanceTransaction error; falling back to file storage:', err.message || err);
+      console.error('[DB] deleteFinanceTransaction failed:', err.message || err);
+      throw err;
     }
   }
   const all = loadFinance();
@@ -966,7 +947,16 @@ function requireProxyKeyOrJwt(req, res, next) {
 }
 app.use('/api', requireProxyKeyOrJwt);
 
-app.get('/api/health', (req, res) => {
+app.get('/api/health', async (_req, res) => {
+  if (useDb && dbClient) {
+    try {
+      await dbClient.command({ ping: 1 });
+      databaseState = 'mongodb';
+    } catch (error) {
+      databaseState = 'unavailable';
+      console.warn('[DB] MongoDB health check failed:', error.message || error);
+    }
+  }
   res.json({
     ok: true,
     aiConfigured: hasGeminiKey || hasOpenAIKey,
@@ -979,7 +969,7 @@ app.get('/api/health', (req, res) => {
 app.use('/api', (req, res, next) => {
   if (databaseState === 'unavailable') {
     return res.status(503).json({
-      error: 'The database is temporarily unavailable. Check the DATABASE_URL configuration and try again.',
+      error: 'The database is temporarily unavailable. Check the MONGODB_URI configuration and try again.',
     });
   }
   return next();

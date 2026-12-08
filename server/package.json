@@ -2,6 +2,9 @@
   "name": "edunova-ai-server",
   "version": "0.0.0",
   "type": "module",
+  "engines": {
+    "node": ">=20.19.0"
+  },
   "scripts": {
     "start": "node index.js",
     "migrate": "node migrate.js"
@@ -13,10 +16,10 @@
     "express": "^4.18.2",
     "express-rate-limit": "^6.8.0",
     "jsonwebtoken": "^9.0.0",
+    "mongodb": "^7.10.0",
     "multer": "^2.3.0",
     "node-fetch": "^3.3.1",
     "nodemailer": "^10.6.4",
-    "pdf-parse": "^2.4.5",
-    "pg": "^8.11.0"
+    "pdf-parse": "^2.4.5"
   }
 }
