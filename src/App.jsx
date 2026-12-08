@@ -1280,6 +1280,7 @@ function Planner({ data, updateData }) {
     new Date().toISOString().slice(0, 10)
   );
   const [duration, setDuration] = useState(60);
+  const [durationError, setDurationError] = useState("");
   const [priority, setPriority] = useState("medium");
 
   const today = new Date().toISOString().slice(0, 10);
@@ -1287,6 +1288,13 @@ function Planner({ data, updateData }) {
   function addTask(e) {
     e.preventDefault();
 
+    const durationMinutes = Number(duration);
+    if (!Number.isInteger(durationMinutes) || durationMinutes < 10) {
+      setDurationError("Duration must be a whole number of at least 10 minutes.");
+      return;
+    }
+
+    setDurationError("");
     if (!title.trim()) return;
 
     const task = {
@@ -1294,7 +1302,7 @@ function Planner({ data, updateData }) {
       title: title.trim(),
       subject: subject || "General",
       date,
-      duration: Number(duration),
+      duration: durationMinutes,
       priority,
       done: false,
     };
@@ -1307,6 +1315,7 @@ function Planner({ data, updateData }) {
     setTitle("");
     setSubject("");
     setDuration(60);
+    setDurationError("");
     setPriority("medium");
     setShow(false);
   }
@@ -1513,9 +1522,15 @@ function Planner({ data, updateData }) {
             <input
               type="number"
               min="10"
+              step="1"
+              required
               value={duration}
-              onChange={(e) => setDuration(e.target.value)}
+              onChange={(e) => {
+                setDuration(e.target.value);
+                setDurationError("");
+              }}
             />
+            {durationError && <div className="error">{durationError}</div>}
 
             <label>Priority</label>
             <select
