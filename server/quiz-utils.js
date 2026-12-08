@@ -47,3 +47,29 @@ export function isValidQuizQuestion(question) {
   if (new Set(options.map((option) => normalizeQuizQuestion(option))).size !== 4) return false;
   return normalizedPrompt.length > 0;
 }
+
+export function selectQuizQuestions(candidates, topics, previousQuestions, limit) {
+  const questions = [];
+  for (const candidate of candidates) {
+    if (!isValidQuizQuestion(candidate)) continue;
+    const requestedTopic = topics.find((topic) =>
+      String(candidate.topic || '').trim().toLowerCase() === topic.toLowerCase()
+      || (candidate.topic && (
+        topic.toLowerCase().includes(String(candidate.topic).trim().toLowerCase())
+        || String(candidate.topic).trim().toLowerCase().includes(topic.toLowerCase())
+      ))
+    );
+    if (candidate.topic && !requestedTopic) continue;
+    const questionText = candidate.question.trim();
+    if (previousQuestions.some((previous) => areQuizQuestionsSimilar(questionText, previous))) continue;
+    if (questions.some((question) => areQuizQuestionsSimilar(questionText, question.question))) continue;
+    questions.push({
+      topic: requestedTopic || topics[questions.length % topics.length],
+      question: questionText,
+      options: candidate.options.map((option) => String(option).trim()),
+      answer: candidate.answer,
+    });
+    if (questions.length === limit) break;
+  }
+  return questions;
+}

@@ -17,7 +17,7 @@ import { createWorker } from "tesseract.js";
 import englishLanguageData from "@tesseract.js-data/eng";
 import { hasFinanceDetails, parseFinanceTransactionText } from "./finance-extractor.js";
 import { normalizeSyllabusSubjects, selectSyllabusSubjects } from "./syllabus-parser.js";
-import { areQuizQuestionsSimilar, isValidQuizQuestion } from "./quiz-utils.js";
+import { areQuizQuestionsSimilar, isValidQuizQuestion, selectQuizQuestions } from "./quiz-utils.js";
 import { inflateSync } from "zlib";
 import { createHash, createHmac, randomInt, timingSafeEqual } from "crypto";
 
@@ -1453,34 +1453,63 @@ ${materialText || 'No additional notes supplied. Use standard, well-established 
     if (!hasGeminiKey && !hasAnthropicKey && !hasOpenAIKey) {
       return res.status(503).json({ error: 'AI quiz generation is unavailable because no AI provider is configured. Configure an AI provider and try again.' });
     }
-    let payload;
+    let questions = [];
     let rateLimitedProviders = 0;
-    let totalConfigured = 0;
+    const totalConfigured = [hasGeminiKey, hasAnthropicKey, hasOpenAIKey].filter(Boolean).length;
+    const collectQuestions = (text) => {
+      try {
+        const cleaned = String(text || '').replace(/^```(?:json)?\s*|\s*```$/gi, '').trim();
+        const payload = JSON.parse(cleaned);
+        const remaining = count - questions.length;
+        questions.push(...selectQuizQuestions(
+          payload?.questions,
+          pool,
+          [...previousQuestions, ...questions.map((question) => question.question)],
+          remaining,
+        ));
+      } catch (error) {
+        console.warn('[AI] Quiz provider returned invalid JSON:', error.message || error);
+      }
+    };
+    const getQuizPrompt = () => {
+      const remaining = count - questions.length;
+      const prompt = quizPrompt.replace(
+        `Create exactly ${count} challenging`,
+        `Create exactly ${remaining} challenging`,
+      );
+      return questions.length
+        ? `${prompt}\n\nFor this response, generate exactly ${remaining} additional questions. Do not repeat these accepted questions: ${JSON.stringify(questions.map((question) => question.question))}.`
+        : prompt;
+    };
     if (hasGeminiKey) {
-      totalConfigured += 1;
-      for (const model of await getGeminiModels()) {
+      const models = (await getGeminiModels()).slice(0, 3);
+      let allGeminiModelsRateLimited = models.length > 0;
+      for (const model of models) {
+        if (questions.length >= count) break;
         const response = await requestProvider('gemini', `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(GEMINI_KEY)}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            contents: [{ parts: [{ text: quizPrompt }] }],
+            contents: [{ parts: [{ text: getQuizPrompt() }] }],
             generationConfig: { temperature: 0.85, responseMimeType: 'application/json' },
           }),
         }, '/api/quiz-generate');
         if (response.status === 429) {
-          rateLimitedProviders += 1;
-          console.warn('[AI] Gemini quota exhausted for quiz generation; falling back to next provider');
-          break;
-        } else if (response.ok) {
+          console.warn(`[AI] Gemini quota exhausted for quiz generation on ${model}; trying another model/provider`);
+          continue;
+        }
+        allGeminiModelsRateLimited = false;
+        if (response.ok) {
           const body = await response.json();
           const text = body?.candidates?.[0]?.content?.parts?.map((part) => part.text || '').join('').trim() || '';
-          payload = JSON.parse(text.replace(/^```json\s*|\s*```$/g, ''));
-          if (payload?.questions) break;
+          collectQuestions(text);
+        } else {
+          console.warn(`[AI] Gemini quiz generation failed on ${model} with status ${response.status}`);
         }
       }
+      if (allGeminiModelsRateLimited) rateLimitedProviders += 1;
     }
-    if (!payload && hasAnthropicKey) {
-      totalConfigured += 1;
+    if (questions.length < count && hasAnthropicKey) {
       const response = await requestProvider('anthropic', 'https://api.anthropic.com/v1/messages', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-api-key': process.env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
@@ -1488,7 +1517,7 @@ ${materialText || 'No additional notes supplied. Use standard, well-established 
           model: 'claude-sonnet-5',
           max_tokens: 3000,
           temperature: 0.85,
-          messages: [{ role: 'user', content: quizPrompt }],
+          messages: [{ role: 'user', content: getQuizPrompt() }],
         }),
       }, '/api/quiz-generate');
       if (response.status === 429) {
@@ -1497,18 +1526,19 @@ ${materialText || 'No additional notes supplied. Use standard, well-established 
       } else if (response.ok) {
         const body = await response.json();
         const text = body?.content?.map((block) => block?.text || '').join('').trim() || '';
-        payload = JSON.parse(text.replace(/^```json\s*|\s*```$/g, ''));
+        collectQuestions(text);
+      } else {
+        console.warn(`[AI] Anthropic quiz generation failed with status ${response.status}`);
       }
     }
-    if (!payload && hasOpenAIKey) {
-      totalConfigured += 1;
+    if (questions.length < count && hasOpenAIKey) {
       const response = await requestProvider('openai', 'https://api.openai.com/v1/chat/completions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${OPENAI_KEY}` },
         body: JSON.stringify({
           model: OPENAI_MODEL,
           temperature: 0.85,
-          messages: [{ role: 'user', content: quizPrompt }],
+          messages: [{ role: 'user', content: getQuizPrompt() }],
           response_format: { type: 'json_object' },
         }),
       }, '/api/quiz-generate');
@@ -1517,30 +1547,22 @@ ${materialText || 'No additional notes supplied. Use standard, well-established 
         console.warn('[AI] OpenAI quota exhausted for quiz generation');
       } else if (response.ok) {
         const body = await response.json();
-        payload = JSON.parse(body?.choices?.[0]?.message?.content || '{}');
+        collectQuestions(body?.choices?.[0]?.message?.content || '');
+      } else {
+        console.warn(`[AI] OpenAI quiz generation failed with status ${response.status}`);
       }
     }
-    if (!payload && rateLimitedProviders > 0 && rateLimitedProviders === totalConfigured) return rateLimitError(res);
-    const generated = Array.isArray(payload?.questions) ? payload.questions : [];
-    const questions = [];
-    for (const candidate of generated) {
-      if (!isValidQuizQuestion(candidate)) continue;
-      if (previousQuestions.some((previous) => areQuizQuestionsSimilar(candidate.question, previous))) continue;
-      if (questions.some((question) => areQuizQuestionsSimilar(candidate.question, question.question))) continue;
-      const requestedTopic = pool.find((topic) => String(candidate.topic || '').trim().toLowerCase() === topic.toLowerCase());
-      if (!requestedTopic) continue;
-      questions.push({
-        id: `generated-${Date.now()}-${questions.length}`,
-        topic: requestedTopic,
-        question: candidate.question.trim(),
-        options: candidate.options.map((option) => String(option).trim()),
-        answer: candidate.answer,
+    if (questions.length < count && rateLimitedProviders === totalConfigured) {
+      return res.status(429).json({
+        error: hasGeminiKey
+          ? 'The Gemini quota is temporarily exhausted across available models. Please wait for its quota to reset or configure another AI provider.'
+          : AI_RATE_LIMIT_MESSAGE,
       });
-      if (questions.length === count) break;
     }
     if (questions.length < count) {
       return res.status(502).json({ error: 'The AI did not return enough clear, distinct, topic-relevant questions. Please try generating the quiz again.' });
     }
+    questions = questions.map((question, index) => ({ ...question, id: `generated-${Date.now()}-${index}` }));
     await saveCachedQuizQuestions(cacheKey, questions.map(({ id: _id, ...question }) => question));
     await saveQuizHistoryForEmail(email, [...previousQuestions, ...questions.map((question) => question.question)]);
     return res.json({ questions, cached: false });

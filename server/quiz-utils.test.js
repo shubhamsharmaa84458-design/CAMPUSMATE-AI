@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { areQuizQuestionsSimilar, isValidQuizQuestion } from './quiz-utils.js';
+import { areQuizQuestionsSimilar, isValidQuizQuestion, selectQuizQuestions } from './quiz-utils.js';
 
 test('rejects repeated questions with superficial wording changes', () => {
   assert.equal(areQuizQuestionsSimilar(
@@ -32,4 +32,24 @@ test('rejects generic filler and duplicate answer options', () => {
     options: ['Dijkstra', 'Dijkstra', 'Bellman-Ford', 'Floyd-Warshall'],
     answer: 0,
   }), false);
+});
+
+test('keeps only distinct valid questions and maps partial topic labels to selected topics', () => {
+  const candidates = [
+    {
+      topic: 'Dynamic programming',
+      question: 'A recurrence has overlapping subproblems and optimal substructure. Which approach avoids recomputing states?',
+      options: ['Memoization', 'Randomized hashing', 'Linear probing', 'Depth-first traversal'],
+      answer: 0,
+    },
+    {
+      topic: 'unselected topic',
+      question: 'A relation has a composite key and a non-key attribute depends on only one key component. Which normal form is violated?',
+      options: ['First normal form', 'Second normal form', 'Third normal form', 'Boyce-Codd normal form'],
+      answer: 1,
+    },
+  ];
+  const questions = selectQuizQuestions(candidates, ['Algorithms: Dynamic programming'], [], 5);
+  assert.equal(questions.length, 1);
+  assert.equal(questions[0].topic, 'Algorithms: Dynamic programming');
 });
