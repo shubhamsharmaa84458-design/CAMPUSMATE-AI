@@ -926,11 +926,20 @@ function authMiddleware(req, res, next) {
 }
 
 // User endpoints
+function isValidEmail(email) {
+  return typeof email === 'string'
+    && email.length <= 254
+    && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+}
+
 app.post('/api/register', upload.single('syllabus'), async (req, res) => {
   try {
     const { name, email, password, course } = req.body || {};
-    if (!email || !password || !name || !course?.trim()) return res.status(400).json({ error: 'Name, email, password, and course are required' });
+    if (typeof name !== 'string' || typeof password !== 'string' || typeof course !== 'string' || !isValidEmail(email) || !name.trim() || !course.trim() || !password) {
+      return res.status(400).json({ error: 'Valid name, email, password, and course are required' });
+    }
     if (/\p{N}/u.test(name)) return res.status(400).json({ error: 'Numbers are not allowed in the username.' });
+    if (password.length < 4) return res.status(400).json({ error: 'Password must contain at least 4 characters.' });
     const key = email.trim().toLowerCase();
     const existing = await getUserByEmail(key);
     if (existing) return res.status(400).json({ error: 'User exists' });
@@ -951,7 +960,9 @@ app.post('/api/register', upload.single('syllabus'), async (req, res) => {
 app.post('/api/login', async (req, res) => {
   try {
     const { email, password } = req.body || {};
-    if (!email || !password) return res.status(400).json({ error: 'Missing fields' });
+    if (!isValidEmail(email) || typeof password !== 'string' || !password) {
+      return res.status(400).json({ error: 'Valid email and password are required' });
+    }
     const key = email.trim().toLowerCase();
     const user = await getUserByEmail(key);
     if (!user) return res.status(401).json({ error: 'Invalid credentials' });
@@ -1012,7 +1023,21 @@ app.post('/api/messages', authMiddleware, async (req, res) => {
     const email = req.user?.email;
     const { chat } = req.body || {};
     if (!email) return res.status(400).json({ error: 'Missing email in token' });
-    const normalized = (chat || []).map(m => ({ id: m.id, role: m.role, text: m.text, time: m.time || new Date().toISOString() }));
+    if (!Array.isArray(chat) || chat.some((message) => (
+      !message
+      || typeof message !== 'object'
+      || typeof message.id !== 'string'
+      || !['user', 'assistant'].includes(message.role)
+      || typeof message.text !== 'string'
+    ))) {
+      return res.status(400).json({ error: 'Chat must be an array of valid messages' });
+    }
+    const normalized = chat.map((message) => ({
+      id: message.id,
+      role: message.role,
+      text: message.text,
+      time: typeof message.time === 'string' ? message.time : new Date().toISOString(),
+    }));
     await saveMessagesForEmail(email, normalized);
     return res.json({ ok: true });
   } catch (e) {
