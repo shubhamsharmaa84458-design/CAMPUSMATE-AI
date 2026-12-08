@@ -41,3 +41,4 @@ server/.env
 # Temporary files
 server/tmp-register.json
 node_modules
+/server/data/*.json

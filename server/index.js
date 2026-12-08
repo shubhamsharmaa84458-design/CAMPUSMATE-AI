@@ -884,7 +884,7 @@ function requireProxyKeyOrJwt(req, res, next) {
     try {
       jwt.verify(auth, JWT_SECRET);
       return next();
-    } catch (e) {
+    } catch {
       // fallthrough to reject
     }
   }
@@ -920,7 +920,7 @@ function authMiddleware(req, res, next) {
     const payload = jwt.verify(token, JWT_SECRET);
     req.user = payload;
     return next();
-  } catch (e) {
+  } catch {
     return res.status(401).json({ error: 'Invalid token' });
   }
 }
@@ -930,6 +930,7 @@ app.post('/api/register', upload.single('syllabus'), async (req, res) => {
   try {
     const { name, email, password, course } = req.body || {};
     if (!email || !password || !name || !course?.trim()) return res.status(400).json({ error: 'Name, email, password, and course are required' });
+    if (/\p{N}/u.test(name)) return res.status(400).json({ error: 'Numbers are not allowed in the username.' });
     const key = email.trim().toLowerCase();
     const existing = await getUserByEmail(key);
     if (existing) return res.status(400).json({ error: 'User exists' });

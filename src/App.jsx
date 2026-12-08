@@ -13,7 +13,6 @@ import {
   LogOut,
   Plus,
   X,
-  Check,
   Trash2,
   Circle,
   CheckCircle2,
@@ -25,7 +24,6 @@ import {
   ChevronRight,
   Target,
   Clock,
-  User,
   Menu,
   Upload,
 } from "lucide-react";
@@ -47,7 +45,6 @@ import {
 
 import './init-fetch';
 
-const USERS_KEY = "campusmate_users";
 const SESSION_KEY = "campusmate_session";
 const CURRENCY_SYMBOL = "₹";
 const FINANCE_TYPES = ["income", "expense", "lent", "borrowed"];
@@ -98,7 +95,7 @@ const defaultData = {
 };
 
 // Shared navigation items and navigation helper
-export const navigationItems = [
+const navigationItems = [
   ["dashboard", "Dashboard", LayoutDashboard],
   ["subjects", "Subjects", BookOpen],
   ["notes", "Chapter Notes", FileText],
@@ -114,18 +111,6 @@ export const navigationItems = [
 
 const uid = () =>
   Date.now().toString(36) + Math.random().toString(36).substring(2, 8);
-
-function getUsers() {
-  try {
-    return JSON.parse(localStorage.getItem(USERS_KEY)) || [];
-  } catch {
-    return [];
-  }
-}
-
-function saveUsers(users) {
-  localStorage.setItem(USERS_KEY, JSON.stringify(users));
-}
 
 function getUserData(email) {
   try {
@@ -273,6 +258,11 @@ function Auth({ onLogin }) {
     if (mode === "register") {
       if (!name.trim()) {
         setError("Please enter your name.");
+        return;
+      }
+
+      if (/\p{N}/u.test(name)) {
+        setError("Numbers are not allowed in the username.");
         return;
       }
 
@@ -443,7 +433,7 @@ function Auth({ onLogin }) {
    SIDEBAR
 ========================================================= */
 
-function Sidebar({ view, setView, user, logout, navigate }) {
+function Sidebar({ view, user, logout, navigate }) {
   const [mobile, setMobile] = useState(false);
   const [overdueCount, setOverdueCount] = useState(0);
 
@@ -1609,104 +1599,18 @@ function Assistant({ data, updateData, user }) {
             updateData({ ...data, chat: json.chat });
           }
         }
-      } catch (e) {
+      } catch {
         // ignore
       }
     })();
   }, [user?.email]);
 
-  function generateReply(text) {
-    const lower = text.toLowerCase();
-
-    if (lower.includes("what is") && (lower.includes("stack") || lower.includes("lifo"))) {
-      return "A stack is a linear data structure that follows LIFO: the last item added is the first item removed. Its main operations are push, pop, and peek, each typically O(1).";
-    }
-
-    if (lower.includes("binary search")) {
-      return "Binary search finds an item in a sorted array by repeatedly checking the middle element and discarding half the search range. Its time complexity is O(log n), and it requires sorted data.";
-    }
-
-    if (lower.includes("normalization") || lower.includes("dbms")) {
-      return "Database normalization organizes tables to reduce duplicate data and update anomalies. 1NF stores atomic values, 2NF removes partial dependencies, and 3NF removes transitive dependencies. Use functional dependencies to determine the correct normal form.";
-    }
-
-    if (lower.includes("sql") && (lower.includes("join") || lower.includes("difference"))) {
-      return "An INNER JOIN returns only matching rows from both tables. A LEFT JOIN returns every row from the left table plus matching rows from the right table, using NULL when there is no match.";
-    }
-
-    if (lower.includes("osi") || lower.includes("tcp") || lower.includes("network")) {
-      return "The OSI model has seven layers: Physical, Data Link, Network, Transport, Session, Presentation, and Application. TCP provides reliable, ordered delivery, while IP handles addressing and routing.";
-    }
-
-    if (lower.includes("time complexity") || lower.includes("complexity")) {
-      return "Time complexity describes how an algorithm's running time grows with input size. O(1) is constant, O(log n) grows slowly, O(n) is linear, and O(n²) is quadratic. Prefer the lowest practical complexity for large inputs.";
-    }
-
-    if (
-      lower.includes("study plan") ||
-      lower.includes("make a plan") ||
-      lower.includes("plan for today")
-    ) {
-      const focus = learningContext.weakTopics.slice(0, 2);
-      if (focus.length === 0) {
-        return "Start with a 45-minute revision session for your strongest subject, then take a short quiz to check retention.";
-      }
-      return `Today's focus: spend 45 minutes on ${focus[0].name} (${focus[0].mastery}%), take a 10-minute break, then study ${focus[1]?.name || "practice questions"} for 45 minutes. Finish with 20 minutes of active recall.`;
-    }
-
-    if (
-      lower.includes("normalization") ||
-      lower.includes("dbms")
-    ) {
-      return `DBMS normalization organizes database tables to reduce redundancy and improve data integrity. Important levels are 1NF, 2NF, 3NF and BCNF. For exams, focus on functional dependencies and solving normalization problems.`;
-    }
-
-    if (
-      lower.includes("placement") ||
-      lower.includes("career")
-    ) {
-      return `For placements, focus on three areas: DSA, core CS subjects and development. Practice DSA regularly, revise DBMS/OS/CN, and maintain at least one strong project on GitHub.`;
-    }
-
-    if (
-      lower.includes("weak") ||
-      lower.includes("topic") ||
-      lower.includes("study first")
-    ) {
-      const weak = learningContext.weakTopics.slice(0, 3);
-
-      if (weak.length === 0) {
-        return "You currently don't have any topics below 60% mastery. Keep practicing regularly!";
-      }
-
-      return `Your priority topics are: ${weak
-        .map((t) => `${t.name} in ${t.subject} (${t.mastery}%)`)
-        .join(", ")}. Start with the lowest score and practice questions after reviewing the concepts.`;
-    }
-
-    if (lower.includes("progress") || lower.includes("doing")) {
-      const completed = data.tasks.filter((task) => task.done).length;
-      return `You have ${learningContext.totalTopics} topics tracked, ${learningContext.weakTopics.length} that need review, ${learningContext.pendingTasks.length} study sessions pending, and ${completed} completed. Your best next step is ${learningContext.weakTopics[0] ? `${learningContext.weakTopics[0].name} (${learningContext.weakTopics[0].mastery}%)` : "a short practice quiz"}.`;
-    }
-
-    const matchedTopic = learningContext.weakTopics.find((topic) =>
-      lower.includes(topic.name.toLowerCase())
-    );
-    if (matchedTopic) {
-      return `${matchedTopic.name} is currently at ${matchedTopic.mastery}% mastery. Study the core concept for 25 minutes, solve 3–5 practice questions, then write a short summary from memory. That will turn review into active recall.`;
-    }
-
-    return `Here is a practical way to approach that: define the concept, learn one small example, solve two problems without looking at the solution, and explain the answer in your own words. If you share the exact topic or question, I can give a more specific explanation.`;
-  }
-
-  // Helper: update a single chat message by id
   // Persist chat to server (debounced)
   async function persistChat(chat) {
     if (!user?.email) return;
     try {
       const token = localStorage.getItem('campusmate_token');
       const headers = { 'Content-Type': 'application/json' };
-      if (token) headers['Authorization'] = `Bearer ${token}`;
       if (token) headers['Authorization'] = `Bearer ${token}`;
       await fetch('/api/messages', {
         method: 'POST',
@@ -1854,7 +1758,7 @@ function Assistant({ data, updateData, user }) {
                   break;
                 }
                 // ignore meta events
-              } catch (e) {
+              } catch {
                 // fallback: append raw
                 currentText += dataText;
                 updateChatMessage(aiId, () => ({ text: currentText }));
@@ -1876,7 +1780,7 @@ function Assistant({ data, updateData, user }) {
             try {
               const obj = JSON.parse(dataText);
               if (obj.type === 'delta' && obj.text) currentText += obj.text;
-            } catch (e) {
+            } catch {
               currentText += dataText;
             }
           }
@@ -1885,7 +1789,7 @@ function Assistant({ data, updateData, user }) {
       }
 
       // ensure streaming flag cleared
-      try { updateChatMessage(aiId, () => ({ streaming: false })); } catch (e) {}
+      try { updateChatMessage(aiId, () => ({ streaming: false })); } catch {}
       if (!currentText.trim()) {
         updateChatMessage(aiId, () => ({ text: "The AI service returned an empty response. Please try again.", streaming: false }));
       }
@@ -3203,7 +3107,7 @@ export default function App() {
                     const j = await resp.json();
                     if (j?.chat) setData((prev) => ({ ...prev, chat: j.chat }));
                   }
-                } catch (e) {
+                } catch {
                   // ignore
                 }
 
@@ -3216,7 +3120,7 @@ export default function App() {
               setUser(null);
               return;
             }
-          } catch (e) {
+          } catch {
             // token might be invalid or server unreachable — fall back to local session
           }
         }
@@ -3240,11 +3144,11 @@ export default function App() {
                 setData((prev) => ({ ...prev, chat: json.chat }));
               }
             }
-          } catch (e) {
+          } catch {
             // ignore — server may be down
           }
         }
-      } catch (e) {
+      } catch {
         setUser(null);
       }
     })();
@@ -3330,7 +3234,6 @@ export default function App() {
     <div className="app">
       <Sidebar
         view={view}
-        setView={setView}
         user={user}
         logout={logout}
         navigate={navigateTo}
