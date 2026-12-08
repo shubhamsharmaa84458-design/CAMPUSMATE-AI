@@ -241,6 +241,7 @@ function Auth({ onLogin }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [course, setCourse] = useState("");
+  const [otherCourse, setOtherCourse] = useState("");
   const [error, setError] = useState("");
 
   async function submit(e) {
@@ -248,8 +249,9 @@ function Auth({ onLogin }) {
     setError("");
 
     const cleanEmail = email.trim().toLowerCase();
+    const cleanCourse = (course === "Other" ? otherCourse : course).trim();
 
-    if (!cleanEmail || !password || (mode === "register" && !course.trim())) {
+    if (!cleanEmail || !password || (mode === "register" && !cleanCourse)) {
       setError(mode === "register" ? "Please enter email, password, and course." : "Please enter email and password.");
       return;
     }
@@ -276,7 +278,7 @@ function Auth({ onLogin }) {
         form.append("name", name.trim());
         form.append("email", cleanEmail);
         form.append("password", password);
-        form.append("course", course.trim());
+        form.append("course", cleanCourse);
         const resp = await fetch("/api/register", {
           method: "POST",
           body: form,
@@ -387,12 +389,42 @@ function Auth({ onLogin }) {
                 />
 
                 <label>Course / Branch</label>
-                <input
+                <select
                   required
                   value={course}
                   onChange={(e) => setCourse(e.target.value)}
-                  placeholder="B.Tech CSE"
-                />
+                >
+                  <option value="">Select your class or course</option>
+                  <option value="Class 9">Class 9</option>
+                  <option value="Class 10">Class 10</option>
+                  <option value="Class 11">Class 11</option>
+                  <option value="Class 12">Class 12</option>
+                  <option value="Diploma">Diploma</option>
+                  <option value="B.Tech">B.Tech</option>
+                  <option value="B.E.">B.E.</option>
+                  <option value="BCA">BCA</option>
+                  <option value="B.Sc">B.Sc</option>
+                  <option value="B.Com">B.Com</option>
+                  <option value="B.A.">B.A.</option>
+                  <option value="BBA">BBA</option>
+                  <option value="B.Pharm">B.Pharm</option>
+                  <option value="MBBS">MBBS</option>
+                  <option value="B.Arch">B.Arch</option>
+                  <option value="M.Tech">M.Tech</option>
+                  <option value="MCA">MCA</option>
+                  <option value="M.Sc">M.Sc</option>
+                  <option value="M.Com">M.Com</option>
+                  <option value="MBA">MBA</option>
+                  <option value="Other">Other</option>
+                </select>
+                {course === "Other" && (
+                  <input
+                    required
+                    value={otherCourse}
+                    onChange={(e) => setOtherCourse(e.target.value)}
+                    placeholder="Enter your course or branch"
+                  />
+                )}
 
               </>
             )}
