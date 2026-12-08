@@ -38,6 +38,9 @@ Express server serves the generated `dist` directory.
 Syllabus and study-notes PDF uploads extract embedded text first and use bundled
 English OCR for scanned pages, so OCR does not require an external AI key. Scanned
 PDF uploads are limited to 30 pages; split larger scanned documents before uploading.
+Syllabus parsing groups topics under explicit subject names or course codes and
+splits listed topics into individual entries. If the PDF has no reliably
+identifiable subjects, the upload reports that rather than saving guessed subjects.
 
 ## Deployment
 

@@ -745,12 +745,15 @@ function Dashboard({ user, data, setView, updateData }) {
       form.append("kind", "syllabus");
       const response = await fetch("/api/pdf-extract", { method: "POST", body: form });
       const payload = await readApiResponse(response, "Unable to read syllabus");
-      const subjects = payload.subjects?.length ? payload.subjects : data.subjects;
+      if (!payload.subjects?.length) {
+        throw new Error("The syllabus text was read, but its subjects could not be identified reliably. Try a clearer PDF or one that includes course names or codes.");
+      }
+      const subjects = payload.subjects;
       const nextSyllabus = {
         name: payload.name,
         text: payload.text,
         uploadedAt: new Date().toISOString(),
-        subjectIds: payload.subjects?.length ? subjects.map((subject) => subject.id) : [],
+        subjectIds: subjects.map((subject) => subject.id),
       };
       const saveResponse = await fetch("/api/me/study-data", {
         method: "PATCH",

@@ -15,6 +15,7 @@ import nodemailer from "nodemailer";
 import { PDFParse } from "pdf-parse";
 import { createWorker } from "tesseract.js";
 import englishLanguageData from "@tesseract.js-data/eng";
+import { normalizeSyllabusSubjects, selectSyllabusSubjects } from "./syllabus-parser.js";
 import { inflateSync } from "zlib";
 import { createHash, createHmac, randomInt, timingSafeEqual } from "crypto";
 
@@ -237,25 +238,14 @@ async function parseSyllabus(buffer) {
   const result = await extractPdfText(buffer);
   if (!result) return [];
   const aiSubjects = await parseSyllabusWithAI(result);
-  return aiSubjects.length ? aiSubjects : parseSyllabusText(result);
-}
-
-function splitSyllabusTopics(topicNames) {
-  return [...new Set(topicNames
-    .flatMap((topic) => String(topic || '').split(/[,;|]+/))
-    .map((topic) => topic
-      .replace(/^\s*(?:topic|unit|chapter)\s*[:.-]?\s*/i, '')
-      .replace(/^\s*(?:\d+[\s.)-]+)+/, '')
-      .replace(/\s+/g, ' ')
-      .trim())
-    .filter((topic) => topic.length >= 3))];
+  return selectSyllabusSubjects(result, aiSubjects);
 }
 
 async function parseSyllabusWithAI(text) {
   if (!hasGeminiKey && !hasOpenAIKey) return [];
-  const prompt = `Extract every subject/course from this syllabus. Return only valid JSON in this exact shape:
+  const prompt = `Extract the syllabus structure faithfully. A subject is a course-level heading (usually with a course code); a unit, chapter, heading, or topic is never a subject. Keep every topic under its actual subject and make each unit/topic/subtopic a separate short string. Split numbered/bulleted lists and comma-, semicolon-, or pipe-separated topic lists into separate strings. Never put an entire unit or list into one topic, never use the subject name as its topic, and do not invent subjects or topics. Return only valid JSON in this exact shape:
 {"subjects":[{"name":"Subject name","code":"COURSE CODE","topics":["topic 1","topic 2"]}]}
-Each comma-, semicolon-, or pipe-separated item must be a separate topic string. Never combine multiple topics into one array item. Do not include university metadata, semesters, credits, headings, or explanations. If a code or topics are unavailable, use an empty string or empty array.
+Include one object for each actual course. Do not include university metadata, semester details, credits, or table headings. If a course has no readable topics, use an empty topics array.
 
 SYLLABUS:
 ${text.slice(0, 50000)}`;
@@ -296,26 +286,7 @@ ${text.slice(0, 50000)}`;
     }
     const jsonText = responseText.replace(/^```json\s*|\s*```$/gi, '').trim();
     const parsed = JSON.parse(jsonText);
-    if (!Array.isArray(parsed?.subjects)) return [];
-    return parsed.subjects
-      .filter((subject) => subject && typeof subject.name === 'string')
-      .map((subject) => ({
-        name: subject.name.trim(),
-        code: typeof subject.code === 'string' ? subject.code.trim() : '',
-        topics: Array.isArray(subject.topics) ? splitSyllabusTopics(subject.topics.filter((topic) => typeof topic === 'string')) : [],
-      }))
-      .filter((subject) => subject.name.length >= 4)
-      .slice(0, 30)
-      .map((subject, index) => ({
-        id: `pdf-${index + 1}`,
-        name: subject.name,
-        code: subject.code,
-        topics: splitSyllabusTopics(subject.topics.length ? subject.topics : [subject.name]).slice(0, 200).map((name, topicIndex) => ({
-          id: `pdf-topic-${index + 1}-${topicIndex + 1}`,
-          name: name.trim(),
-          mastery: 0,
-        })),
-      }));
+    return normalizeSyllabusSubjects(parsed?.subjects);
   } catch (error) {
     console.error('AI syllabus parsing failed; using heuristic parser:', error);
     return [];
@@ -564,115 +535,6 @@ async function extractPdfWithOpenAI(buffer, kind = 'syllabus') {
     console.error('OpenAI PDF extraction failed:', error);
     if (error.statusCode === 429) throw error;
     return '';
-  }
-}
-
-function parseSyllabusText(text) {
-  try {
-    const rawLines = text
-      .split(/\r?\n/)
-      .flatMap((line) => line.split(/\s{2,}|\t/))
-      .map((line) => line.replace(/\s+/g, ' ').trim())
-      .filter(Boolean);
-    const lines = [...rawLines];
-    for (const line of rawLines) {
-      const matches = line.match(/\b[A-Z]{2,8}[-\s]?\d{2,4}\s*[:.)-]?\s+[A-Za-z][A-Za-z0-9 &'()/,-]{3,100}/g);
-      if (matches) lines.push(...matches);
-    }
-    const subjects = [];
-    const seen = new Set();
-    const addSubject = (name, code = '', topicNames = []) => {
-      const normalized = name.replace(/\s+/g, ' ').trim();
-      const key = normalized.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-      if (!normalized || normalized.length < 4 || seen.has(key) || /https?:\/\//i.test(normalized)) return;
-      if (/^(syllabus|semester|university|b\.?tech|department|credits?|introduction|objectives|references|total|elective|lecture|tutorial|course outcomes?)\b/i.test(normalized)) return;
-      seen.add(key);
-      const topics = splitSyllabusTopics(topicNames);
-      subjects.push({
-        id: `pdf-${subjects.length + 1}`,
-        name: normalized,
-        code,
-        topics: (topics.length ? topics : [normalized]).slice(0, 200).map((topic, index) => ({
-          id: `pdf-topic-${subjects.length + 1}-${index + 1}`,
-          name: topic,
-          mastery: 0,
-        })),
-      });
-    };
-    const labeledSubjects = [];
-    let currentSubject = null;
-    for (const line of rawLines) {
-      const subjectMatch = line.match(/^SUBJECT\s*:\s*(.+)$/i);
-      const topicMatch = line.match(/^(?:TOPIC|UNIT|CHAPTER)\s*:\s*(.+)$/i);
-      if (subjectMatch) {
-        currentSubject = { name: subjectMatch[1].trim(), topics: [] };
-        labeledSubjects.push(currentSubject);
-      } else if (topicMatch && currentSubject) {
-        currentSubject.topics.push(topicMatch[1].trim());
-      }
-    }
-    if (labeledSubjects.length) {
-      labeledSubjects.forEach((subject) => addSubject(subject.name, '', subject.topics));
-      return subjects;
-    }
-    const codedLines = lines.map((line, index) => ({
-      index,
-      match: line.match(/^\s*([A-Z]{2,8}[-\s]?\d{2,4})\s*[:.)-]?\s+(.{4,120})$/i),
-    })).filter((entry) => entry.match);
-    if (codedLines.length) {
-      for (let index = 0; index < codedLines.length && subjects.length < 30; index += 1) {
-        const current = codedLines[index];
-        const nextIndex = codedLines[index + 1]?.index ?? lines.length;
-        const topics = lines.slice(current.index + 1, nextIndex)
-          .filter((line) => line.length >= 4 && line.length <= 100)
-          .filter((line) => !/^(syllabus|semester|university|department|credits?|introduction|objectives|references|total|elective|lecture|tutorial|course outcomes?)\b/i.test(line))
-          .slice(0, 12);
-        addSubject(current.match[2], current.match[1].toUpperCase(), topics);
-      }
-      if (subjects.length) return subjects;
-    }
-    for (const line of lines) {
-      if (line.length < 4 || /^\d+$/.test(line)) continue;
-      const codeMatch = line.match(/^\s*([A-Z]{2,8}[-\s]?\d{2,4})\s*[:.)-]?\s+(.{4,120})$/i);
-      if (codeMatch) {
-        addSubject(codeMatch[2], codeMatch[1].toUpperCase(), codeMatch[2].split(/[,;|]/).slice(1));
-        if (subjects.length >= 30) break;
-        continue;
-      }
-      const normalized = line
-        .replace(/^(unit|module|subject|course)\s*[-:.\d]*/i, '')
-        .replace(/^\s*(?:\d+[\s.)-]+)+/, '')
-        .replace(/^\s*[A-Z]{2,}(?:[-\s]?\d{2,4})\s*[:.)-]?\s*/i, '')
-        .replace(/\s+(?:credits?|hrs?|hours?)\s*[:.-]?\s*\d+(?:\.\d+)?\s*$/i, '')
-        .replace(/\s+/g, ' ')
-        .trim();
-      if (!normalized || /^(syllabus|semester|university|b\.?tech|department|credits?)\b/i.test(normalized)) continue;
-      if (!/[A-Za-z]{3}/.test(normalized) || /https?:\/\//i.test(normalized)) continue;
-      if (/^(introduction|objectives|references|total|elective|lecture|tutorial|course outcomes?)\b/i.test(normalized)) continue;
-      addSubject(normalized);
-      if (subjects.length >= 30) break;
-    }
-    if (!subjects.length) {
-      for (const line of lines) {
-        const match = line.match(/^\s*(?:\d+[\s.)-]+)+(.{4,120})$/i);
-        if (match) addSubject(match[1]);
-        const codeMatch = line.match(/^\s*([A-Z]{2,8}(?:[-\s]?\d{2,4}))\s*[:.)-]?\s+(.{4,120})$/i);
-        if (codeMatch) addSubject(codeMatch[2], codeMatch[1].toUpperCase());
-        if (subjects.length >= 30) break;
-      }
-    }
-    if (!subjects.length && lines.length === 1) {
-      for (const part of lines[0].split(/[|;]+/)) {
-        const match = part.match(/^\s*(?:\d+[\s.)-]+)?(.{4,120})$/);
-        if (!match) continue;
-        addSubject(match[1]);
-        if (subjects.length >= 30) break;
-      }
-    }
-    return subjects;
-  } catch (error) {
-    console.error('Syllabus parsing failed:', error);
-    return [];
   }
 }
 
@@ -1259,12 +1121,13 @@ app.post('/api/pdf-extract', authMiddleware, upload.single('pdf'), async (req, r
     const kind = req.body?.kind === 'notes' ? 'notes' : 'syllabus';
     const text = await extractPdfText(req.file.buffer, kind);
     if (!text) return res.status(422).json({ error: 'No readable text was found. Make sure the pages are clear and upright; configure an AI provider for handwritten or non-English scans.' });
-    const subjects = kind === 'syllabus' ? await parseSyllabusWithAI(text) : [];
+    const aiSubjects = kind === 'syllabus' ? await parseSyllabusWithAI(text) : [];
+    const subjects = kind === 'syllabus' ? selectSyllabusSubjects(text, aiSubjects) : [];
     return res.json({
       name: req.file.originalname,
       text,
       textLength: text.length,
-      subjects: subjects.length ? subjects : parseSyllabusText(text),
+      subjects,
     });
   } catch (error) {
     console.error('PDF extraction failed:', error);

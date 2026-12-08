@@ -7,7 +7,8 @@
   },
   "scripts": {
     "start": "node index.js",
-    "migrate": "node migrate.js"
+    "migrate": "node migrate.js",
+    "test": "node --test"
   },
   "dependencies": {
     "@tesseract.js-data/eng": "^1.0.0",
