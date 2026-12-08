@@ -20,7 +20,9 @@ assistant can tailor study guidance to a student's tracked subjects and plans.
 
 3. Configure the server environment. Copy `.env.example` to `server/.env` and
    set `JWT_SECRET` plus at least one AI provider key (`GEMINI_API_KEY` or
-   `OPENAI_API_KEY`).
+   `OPENAI_API_KEY`). To enable password reset emails, also configure
+   `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, and
+   `SMTP_FROM`.
 
 4. Start the server and frontend in separate terminals:
 
@@ -37,7 +39,16 @@ Express server serves the generated `dist` directory.
 
 `render.yaml` configures the Render web service. Set the required AI provider
 key in the service environment; configure `DATABASE_URL` for persistent
-PostgreSQL storage. Render generates `JWT_SECRET` for the service.
+PostgreSQL storage. Render generates `JWT_SECRET` for the service. Add the SMTP
+settings as Render secrets to enable email OTP password resets.
+
+## Password reset
+
+The login page can send a six-digit verification code to the account email.
+Codes expire after 10 minutes, are single-use, and allow at most five guesses.
+Password reset is rate-limited and requires a new password of at least eight
+characters. Configure SMTP before use; SMTP credentials should only be stored
+in the server environment, never committed to source control.
 
 ## Compatibility
 

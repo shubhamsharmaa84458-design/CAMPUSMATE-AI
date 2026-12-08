@@ -243,13 +243,68 @@ function Auth({ onLogin }) {
   const [course, setCourse] = useState("");
   const [otherCourse, setOtherCourse] = useState("");
   const [error, setError] = useState("");
+  const [success, setSuccess] = useState("");
+  const [resetCode, setResetCode] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [resetRequested, setResetRequested] = useState(false);
 
   async function submit(e) {
     e.preventDefault();
     setError("");
+    setSuccess("");
 
     const cleanEmail = email.trim().toLowerCase();
     const cleanCourse = (course === "Other" ? otherCourse : course).trim();
+
+    if (mode === "reset") {
+      if (!cleanEmail) {
+        setError("Enter your account email address.");
+        return;
+      }
+
+      try {
+        const endpoint = resetRequested ? "/api/password-reset/confirm" : "/api/password-reset/request";
+        const body = resetRequested
+          ? { email: cleanEmail, code: resetCode.trim(), newPassword }
+          : { email: cleanEmail };
+        if (resetRequested && !/^\d{6}$/.test(resetCode.trim())) {
+          setError("Enter the six-digit verification code from your email.");
+          return;
+        }
+        if (resetRequested && newPassword.length < 8) {
+          setError("Your new password must contain at least 8 characters.");
+          return;
+        }
+
+        const response = await fetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        const payload = await response.json();
+        if (!response.ok) {
+          setError(payload.error || "Unable to reset your password.");
+          return;
+        }
+
+        if (!resetRequested) {
+          setResetRequested(true);
+          setSuccess(payload.message || "If an account exists for this email, a verification code has been sent.");
+          return;
+        }
+
+        setMode("login");
+        setResetRequested(false);
+        setResetCode("");
+        setNewPassword("");
+        setPassword("");
+        setSuccess(payload.message || "Password reset successfully. You can now sign in.");
+      } catch (requestError) {
+        console.error("Password reset error:", requestError);
+        setError("Unable to reach the password reset service. Please try again later.");
+      }
+      return;
+    }
 
     if (!cleanEmail || !password || (mode === "register" && !cleanCourse)) {
       setError(mode === "register" ? "Please enter email, password, and course." : "Please enter email and password.");
@@ -355,27 +410,33 @@ function Auth({ onLogin }) {
         </div>
 
         <Card>
-          <div className="auth-tabs">
-            <button
-              className={mode === "login" ? "active" : ""}
-              onClick={() => {
-                setMode("login");
-                setError("");
-              }}
-            >
-              Login
-            </button>
+          {mode !== "reset" ? (
+            <div className="auth-tabs">
+              <button
+                className={mode === "login" ? "active" : ""}
+                onClick={() => {
+                  setMode("login");
+                  setError("");
+                  setSuccess("");
+                }}
+              >
+                Login
+              </button>
 
-            <button
-              className={mode === "register" ? "active" : ""}
-              onClick={() => {
-                setMode("register");
-                setError("");
-              }}
-            >
-              Register
-            </button>
-          </div>
+              <button
+                className={mode === "register" ? "active" : ""}
+                onClick={() => {
+                  setMode("register");
+                  setError("");
+                  setSuccess("");
+                }}
+              >
+                Register
+              </button>
+            </div>
+          ) : (
+            <h2 className="center">Reset your password</h2>
+          )}
 
           <form onSubmit={submit}>
             {mode === "register" && (
@@ -432,24 +493,91 @@ function Auth({ onLogin }) {
             <label>Email</label>
             <input
               type="email"
+              required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="student@example.com"
+              disabled={mode === "reset" && resetRequested}
             />
 
-            <label>Password</label>
-            <input
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="Minimum 4 characters"
-            />
+            {mode === "reset" && resetRequested ? (
+              <>
+                <label>Verification code</label>
+                <input
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  required
+                  value={resetCode}
+                  onChange={(e) => setResetCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                  placeholder="6-digit code"
+                />
+                <label>New password</label>
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  minLength={8}
+                  maxLength={128}
+                  required
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="At least 8 characters"
+                />
+              </>
+            ) : mode !== "reset" ? (
+              <>
+                <label>Password</label>
+                <input
+                  type="password"
+                  autoComplete={mode === "register" ? "new-password" : "current-password"}
+                  required
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Minimum 4 characters"
+                />
+              </>
+            ) : null}
 
             {error && <div className="error">{error}</div>}
+            {success && <div className="success" role="status">{success}</div>}
 
             <Button type="submit">
-              {mode === "login" ? "Login" : "Create account"}
+              {mode === "reset"
+                ? resetRequested ? "Reset password" : "Send verification code"
+                : mode === "login" ? "Login" : "Create account"}
             </Button>
+            {mode === "login" && (
+              <button
+                type="button"
+                className="auth-link"
+                onClick={() => {
+                  setMode("reset");
+                  setResetRequested(false);
+                  setResetCode("");
+                  setNewPassword("");
+                  setError("");
+                  setSuccess("");
+                }}
+              >
+                Forgot password?
+              </button>
+            )}
+            {mode === "reset" && (
+              <button
+                type="button"
+                className="auth-link"
+                onClick={() => {
+                  setMode("login");
+                  setResetRequested(false);
+                  setResetCode("");
+                  setNewPassword("");
+                  setError("");
+                  setSuccess("");
+                }}
+              >
+                Back to login
+              </button>
+            )}
           </form>
         </Card>
 

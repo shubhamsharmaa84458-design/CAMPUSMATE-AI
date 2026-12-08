@@ -10,9 +10,10 @@ import bcrypt from "bcryptjs";
 import path from "path";
 import { fileURLToPath } from "url";
 import multer from "multer";
+import nodemailer from "nodemailer";
 import { PDFParse } from "pdf-parse";
 import { inflateSync } from "zlib";
-import { createHash } from "crypto";
+import { createHash, createHmac, randomInt, timingSafeEqual } from "crypto";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -722,6 +723,23 @@ async function updateUserStudyData(email, { subjects, notes, syllabus }) {
   saveAllUsers(users);
 }
 
+async function updateUserPassword(email, passwordHash) {
+  const key = (email || '').trim().toLowerCase();
+  if (useDb && dbClient) {
+    try {
+      const result = await dbClient.query('UPDATE users SET password_hash = $1 WHERE email = $2', [passwordHash, key]);
+      return result.rowCount > 0;
+    } catch (error) {
+      console.warn('[DB] updateUserPassword error; falling back to file storage:', error.message || error);
+    }
+  }
+  const users = loadAllUsers();
+  if (!users[key]) return false;
+  users[key].passwordHash = passwordHash;
+  saveAllUsers(users);
+  return true;
+}
+
 async function saveMessagesForEmail(email, chat) {
   const key = (email || '').trim().toLowerCase();
   if (useDb && dbClient) {
@@ -865,6 +883,21 @@ function summarizeFinanceTransactions(transactions) {
 // rate limiter (per IP by default)
 const limiter = rateLimit({ windowMs: 15*60*1000, max: 300 });
 app.use('/api', limiter);
+const passwordResetRequestLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 3,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  message: { error: 'Too many password reset requests. Please try again later.' },
+});
+const passwordResetVerifyLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  message: { error: 'Too many password reset attempts. Please try again later.' },
+});
+const passwordResetCodes = new Map();
 
 // serve public for debug page
 app.use(express.static(path.join(__dirname, 'public')));
@@ -875,6 +908,7 @@ app.get('/api/ping', (_req, res) => {
 
 // Middleware: accept either PROXY_KEY or valid JWT for /api endpoints when PROXY_KEY is set
 function requireProxyKeyOrJwt(req, res, next) {
+  if (req.originalUrl.startsWith('/api/password-reset/')) return next();
   const key = process.env.PROXY_KEY;
   if (!key) return next();
   const headerKey = req.headers['x-proxy-key'] || '';
@@ -932,6 +966,24 @@ function isValidEmail(email) {
     && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
 }
 
+function getPasswordResetMailer() {
+  const { SMTP_HOST: host, SMTP_USER: user, SMTP_PASS: pass } = process.env;
+  const port = Number(process.env.SMTP_PORT || 587);
+  if (!host || !user || !pass || !Number.isInteger(port) || port < 1 || port > 65535) return null;
+
+  const secure = process.env.SMTP_SECURE
+    ? process.env.SMTP_SECURE.toLowerCase() === 'true'
+    : port === 465;
+  return {
+    from: process.env.SMTP_FROM || user,
+    transport: nodemailer.createTransport({ host, port, secure, auth: { user, pass } }),
+  };
+}
+
+function hashPasswordResetCode(email, code) {
+  return createHmac('sha256', JWT_SECRET).update(`${email}:${code}`).digest();
+}
+
 app.post('/api/register', upload.single('syllabus'), async (req, res) => {
   try {
     const { name, email, password, course } = req.body || {};
@@ -954,6 +1006,95 @@ app.post('/api/register', upload.single('syllabus'), async (req, res) => {
   } catch (e) {
     console.error(e);
     return res.status(500).json({ error: 'server error' });
+  }
+});
+
+app.post('/api/password-reset/request', passwordResetRequestLimiter, async (req, res) => {
+  const { email } = req.body || {};
+  if (!isValidEmail(email)) return res.status(400).json({ error: 'A valid email address is required' });
+
+  const mailer = getPasswordResetMailer();
+  if (!mailer) return res.status(503).json({ error: 'Password reset email is not configured. Please contact support.' });
+
+  const key = email.trim().toLowerCase();
+  try {
+    const now = Date.now();
+    for (const [resetEmail, pendingReset] of passwordResetCodes) {
+      if (pendingReset.expiresAt <= now) passwordResetCodes.delete(resetEmail);
+    }
+
+    const user = await getUserByEmail(key);
+    if (!user) return res.json({ message: 'If an account exists for this email, a verification code has been sent.' });
+
+    const currentReset = passwordResetCodes.get(key);
+    if (currentReset && currentReset.requestedAt > now - 60 * 1000) {
+      return res.json({ message: 'If an account exists for this email, a verification code has been sent.' });
+    }
+
+    const code = String(randomInt(100000, 1000000));
+    const reset = {
+      codeHash: hashPasswordResetCode(key, code),
+      expiresAt: now + 10 * 60 * 1000,
+      attempts: 0,
+      requestedAt: now,
+    };
+    passwordResetCodes.set(key, reset);
+
+    try {
+      await mailer.transport.sendMail({
+        from: mailer.from,
+        to: key,
+        subject: 'Your EduNova AI password reset code',
+        text: `Your password reset code is ${code}. It expires in 10 minutes. If you did not request this, you can ignore this email.`,
+      });
+    } catch (error) {
+      if (passwordResetCodes.get(key) === reset) passwordResetCodes.delete(key);
+      console.error('[AUTH] Password reset email delivery failed:', error.message || error);
+      return res.status(503).json({ error: 'Unable to send a password reset email right now. Please try again later.' });
+    }
+
+    return res.json({ message: 'If an account exists for this email, a verification code has been sent.' });
+  } catch (error) {
+    console.error('[AUTH] Password reset request failed:', error.message || error);
+    return res.status(500).json({ error: 'Unable to process the password reset request' });
+  }
+});
+
+app.post('/api/password-reset/confirm', passwordResetVerifyLimiter, async (req, res) => {
+  const { email, code, newPassword } = req.body || {};
+  if (!isValidEmail(email) || typeof code !== 'string' || !/^\d{6}$/.test(code)) {
+    return res.status(400).json({ error: 'A valid email and six-digit verification code are required' });
+  }
+  if (typeof newPassword !== 'string' || newPassword.length < 8 || newPassword.length > 128) {
+    return res.status(400).json({ error: 'New password must be between 8 and 128 characters' });
+  }
+
+  const key = email.trim().toLowerCase();
+  const reset = passwordResetCodes.get(key);
+  if (!reset || reset.expiresAt <= Date.now()) {
+    if (reset) passwordResetCodes.delete(key);
+    return res.status(400).json({ error: 'Invalid or expired verification code' });
+  }
+
+  const submittedHash = hashPasswordResetCode(key, code);
+  if (!timingSafeEqual(reset.codeHash, submittedHash)) {
+    reset.attempts += 1;
+    if (reset.attempts >= 5) passwordResetCodes.delete(key);
+    return res.status(400).json({ error: 'Invalid or expired verification code' });
+  }
+
+  try {
+    const passwordHash = await bcrypt.hash(newPassword, 12);
+    const updated = await updateUserPassword(key, passwordHash);
+    if (!updated) {
+      passwordResetCodes.delete(key);
+      return res.status(400).json({ error: 'Invalid or expired verification code' });
+    }
+    passwordResetCodes.delete(key);
+    return res.json({ message: 'Password reset successfully. You can now sign in.' });
+  } catch (error) {
+    console.error('[AUTH] Password reset confirmation failed:', error.message || error);
+    return res.status(500).json({ error: 'Unable to reset the password right now' });
   }
 });
 
