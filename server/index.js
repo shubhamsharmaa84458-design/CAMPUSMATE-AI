@@ -617,72 +617,75 @@ async function initDb() {
   });
   dbClient = pool;
 
-  // Test connection
-  await dbClient.query('SELECT 1');
-  useDb = true;
-
-  // create tables if they don't exist
-  await dbClient.query(`
-    CREATE TABLE IF NOT EXISTS users (
-      email TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      course TEXT NOT NULL DEFAULT '',
-      subjects JSONB NOT NULL DEFAULT '[]',
-      notes JSONB NOT NULL DEFAULT '[]',
-      syllabus JSONB,
-      password_hash TEXT NOT NULL,
-      created_at TIMESTAMP DEFAULT NOW()
-    );
-  `);
-  await dbClient.query("ALTER TABLE users ADD COLUMN IF NOT EXISTS course TEXT NOT NULL DEFAULT ''");
-  await dbClient.query("ALTER TABLE users ADD COLUMN IF NOT EXISTS subjects JSONB NOT NULL DEFAULT '[]'");
-  await dbClient.query("ALTER TABLE users ADD COLUMN IF NOT EXISTS notes JSONB NOT NULL DEFAULT '[]'");
-  await dbClient.query("ALTER TABLE users ADD COLUMN IF NOT EXISTS syllabus JSONB");
-  await dbClient.query(`
-    CREATE TABLE IF NOT EXISTS messages (
-      email TEXT PRIMARY KEY,
-      chat JSONB,
-      updated_at TIMESTAMP DEFAULT NOW()
-    );
-  `);
-  await dbClient.query(`
-    CREATE TABLE IF NOT EXISTS quiz_history (
-      email TEXT PRIMARY KEY,
-      questions JSONB NOT NULL DEFAULT '[]',
-      updated_at TIMESTAMP DEFAULT NOW()
-    );
-  `);
-  await dbClient.query(`
-    CREATE TABLE IF NOT EXISTS quiz_questions (
-      cache_key TEXT PRIMARY KEY,
-      questions JSONB NOT NULL DEFAULT '[]',
-      updated_at TIMESTAMP DEFAULT NOW()
-    );
-  `);
-  await dbClient.query(`
-    CREATE TABLE IF NOT EXISTS finance_transactions (
-      id TEXT PRIMARY KEY,
-      email TEXT NOT NULL,
-      type TEXT NOT NULL CHECK (type IN ('income', 'expense', 'lent', 'borrowed')),
-      amount NUMERIC NOT NULL CHECK (amount >= 0),
-      counterparty_name TEXT NOT NULL DEFAULT '',
-      payment_mode TEXT NOT NULL,
-      category TEXT NOT NULL DEFAULT '',
-      note TEXT NOT NULL DEFAULT '',
-      transaction_date DATE NOT NULL,
-      status TEXT NOT NULL DEFAULT 'settled' CHECK (status IN ('pending', 'settled')),
-      recurring BOOLEAN NOT NULL DEFAULT FALSE,
-      source_type TEXT NOT NULL DEFAULT 'manual' CHECK (source_type IN ('manual', 'screenshot')),
-      created_at TIMESTAMP NOT NULL DEFAULT NOW()
-    );
-  `);
-  await dbClient.query("ALTER TABLE finance_transactions ADD COLUMN IF NOT EXISTS source_type TEXT NOT NULL DEFAULT 'manual'");
-  console.log('Connected to DATABASE');
+  try {
+    await dbClient.query('SELECT 1');
+    await dbClient.query(`
+      CREATE TABLE IF NOT EXISTS users (
+        email TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        course TEXT NOT NULL DEFAULT '',
+        subjects JSONB NOT NULL DEFAULT '[]',
+        notes JSONB NOT NULL DEFAULT '[]',
+        syllabus JSONB,
+        password_hash TEXT NOT NULL,
+        created_at TIMESTAMP DEFAULT NOW()
+      );
+    `);
+    await dbClient.query("ALTER TABLE users ADD COLUMN IF NOT EXISTS course TEXT NOT NULL DEFAULT ''");
+    await dbClient.query("ALTER TABLE users ADD COLUMN IF NOT EXISTS subjects JSONB NOT NULL DEFAULT '[]'");
+    await dbClient.query("ALTER TABLE users ADD COLUMN IF NOT EXISTS notes JSONB NOT NULL DEFAULT '[]'");
+    await dbClient.query("ALTER TABLE users ADD COLUMN IF NOT EXISTS syllabus JSONB");
+    await dbClient.query(`
+      CREATE TABLE IF NOT EXISTS messages (
+        email TEXT PRIMARY KEY,
+        chat JSONB,
+        updated_at TIMESTAMP DEFAULT NOW()
+      );
+    `);
+    await dbClient.query(`
+      CREATE TABLE IF NOT EXISTS quiz_history (
+        email TEXT PRIMARY KEY,
+        questions JSONB NOT NULL DEFAULT '[]',
+        updated_at TIMESTAMP DEFAULT NOW()
+      );
+    `);
+    await dbClient.query(`
+      CREATE TABLE IF NOT EXISTS quiz_questions (
+        cache_key TEXT PRIMARY KEY,
+        questions JSONB NOT NULL DEFAULT '[]',
+        updated_at TIMESTAMP DEFAULT NOW()
+      );
+    `);
+    await dbClient.query(`
+      CREATE TABLE IF NOT EXISTS finance_transactions (
+        id TEXT PRIMARY KEY,
+        email TEXT NOT NULL,
+        type TEXT NOT NULL CHECK (type IN ('income', 'expense', 'lent', 'borrowed')),
+        amount NUMERIC NOT NULL CHECK (amount >= 0),
+        counterparty_name TEXT NOT NULL DEFAULT '',
+        payment_mode TEXT NOT NULL,
+        category TEXT NOT NULL DEFAULT '',
+        note TEXT NOT NULL DEFAULT '',
+        transaction_date DATE NOT NULL,
+        status TEXT NOT NULL DEFAULT 'settled' CHECK (status IN ('pending', 'settled')),
+        recurring BOOLEAN NOT NULL DEFAULT FALSE,
+        source_type TEXT NOT NULL DEFAULT 'manual' CHECK (source_type IN ('manual', 'screenshot')),
+        created_at TIMESTAMP NOT NULL DEFAULT NOW()
+      );
+    `);
+    await dbClient.query("ALTER TABLE finance_transactions ADD COLUMN IF NOT EXISTS source_type TEXT NOT NULL DEFAULT 'manual'");
+    useDb = true;
+    console.log('Connected to DATABASE');
+  } catch (error) {
+    dbClient = null;
+    try {
+      await pool.end();
+    } catch (closeError) {
+      console.error('[DB] Failed to close PostgreSQL pool after initialization error:', closeError.message || closeError);
+    }
+    throw error;
+  }
 }
-initDb().catch(e => {
-  useDb = false;
-  console.warn('DB init failed (continuing with file-based storage):', e.message || e);
-});
 
 async function getUserByEmail(email) {
   const key = (email || '').trim().toLowerCase();
@@ -692,7 +695,8 @@ async function getUserByEmail(email) {
       if (!r.rows.length) return null;
       return { email: r.rows[0].email, name: r.rows[0].name, course: r.rows[0].course || '', subjects: r.rows[0].subjects || [], notes: r.rows[0].notes || [], syllabus: r.rows[0].syllabus || null, passwordHash: r.rows[0].password_hash };
     } catch (err) {
-      console.warn('[DB] getUserByEmail error; falling back to file storage:', err.message || err);
+      console.error('[DB] getUserByEmail failed:', err.message || err);
+      throw err;
     }
   }
   const users = loadAllUsers();
@@ -2283,6 +2287,16 @@ if (fs.existsSync(distDir)) {
 }
 
 const port = process.env.PORT || 5174;
-app.listen(port, () => {
-  console.log(`EduNova AI server running on http://localhost:${port}`);
-});
+async function startServer() {
+  try {
+    await initDb();
+    app.listen(port, () => {
+      console.log(`EduNova AI server running on http://localhost:${port}`);
+    });
+  } catch (error) {
+    console.error('[DB] Database initialization failed; server will not start:', error.message || error);
+    process.exitCode = 1;
+  }
+}
+
+startServer();
