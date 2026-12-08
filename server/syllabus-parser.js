@@ -3,7 +3,10 @@ function normalizeText(value) {
 }
 
 function isMetadataLine(value) {
-  return /^(?:syllabus|contents|table of contents|semester|university|department|credits?|credit hours?|lecture|tutorial|practical|total|elective|objectives|references|course outcomes?|learning outcomes?)\b/i.test(value);
+  return /^\d{1,3}$/.test(value)
+    || /^(?:page\s+\d+|syllabus|contents|table of contents|semester|university|college|department|credits?|credit hours?|lecture|tutorial|practical|total|elective|objectives|course\s+(?:description|code|type|objectives?|outcomes?)|references?|textbooks?|suggested readings|learning outcomes?|assessment|evaluation|examination|exam pattern|internal marks|external marks|contact hours|teaching scheme|prepared by|approved by|academic year|l\s*[-/]\s*t\s*[-/]\s*p)\b/i.test(value)
+    || /^(?:co|po|pso)\s*\d+\b/i.test(value)
+    || /^\(?[A-Z]{2,8}[-\s]?\d{2,4}\)?$/i.test(value);
 }
 
 const UNIT_PREFIX = /^(?:(?:topic|unit|module|chapter)\s*(?:(?:[-:]\s*)?(?:[ivxlcdm]+|\d+(?:\.\d+)*|[a-z]))?\s*[:.)\-–—]\s*)/i;
@@ -11,14 +14,16 @@ const UNIT_PREFIX = /^(?:(?:topic|unit|module|chapter)\s*(?:(?:[-:]\s*)?(?:[ivxl
 function splitSyllabusTopics(topicNames) {
   const topics = topicNames.flatMap((topic) => String(topic || '')
     .split(/\r?\n|[;|•●▪]+/)
+    .flatMap((part) => part.split(/(?<=[.!?])\s+(?=[A-Z0-9])/))
     .flatMap((part) => part.split(/(?:^|\s)(?:\d+(?:\.\d+)*[).:-])\s+/))
     .flatMap((part) => part.split(/,\s*(?=[A-Za-z0-9])/)))
     .map((topic) => normalizeText(topic
       .replace(/^[\s\-–—*•▪●]+/, '')
       .replace(UNIT_PREFIX, '')
       .replace(/^(?:\d+(?:\.\d+)*[).:-]\s*)+/, '')
-      .replace(/^(?:topic|subtopic)\s*[:.)\-–—]\s*/i, '')))
-    .filter((topic) => topic.length >= 3 && !isMetadataLine(topic));
+      .replace(/^(?:topic|subtopic)\s*[:.)\-–—]\s*/i, '')
+      .replace(/[.!?]+$/, '')))
+    .filter((topic) => topic.length >= 3 && topic.length <= 180 && /[a-z]/i.test(topic) && !isMetadataLine(topic));
   return [...new Map(topics.map((topic) => [topic.toLowerCase(), topic])).values()];
 }
 
@@ -73,7 +78,8 @@ function parseCourseHeader(line) {
 
 function addTopicsToSubject(subject, topicLine) {
   const normalized = normalizeText(topicLine);
-  if (!normalized || isMetadataLine(normalized) || /^(?:(?:unit|module|chapter)\s*(?:[-:]\s*)?(?:[ivxlcdm]+|\d+(?:\.\d+)*|[a-z]))$/i.test(normalized)) return;
+  if (!normalized || isMetadataLine(normalized)
+    || /^(?:(?:unit|module|chapter)\s*(?:[-:]\s*)?(?:[ivxlcdm]+|\d+(?:\.\d+)*|[a-z]))$/i.test(normalized)) return;
   const labeled = normalized.match(/^(?:(?:unit|module|chapter)\s*(?:(?:[-:]\s*)?(?:[ivxlcdm]+|\d+(?:\.\d+)*|[a-z]))?\s*[:.)\-–—]\s*)(.+)$/i);
   const content = labeled ? labeled[1] : normalized;
   subject.topics.push(...splitSyllabusTopics([content]));
@@ -83,6 +89,8 @@ export function parseSyllabusText(text) {
   const lines = String(text || '')
     .replace(/\f/g, '\n')
     .replace(/--\s*\d+\s+of\s+\d+\s*--/gi, '\n')
+    .replace(/\s+(?=(?:unit|module|chapter)\s*(?:[-:]\s*)?(?:[ivxlcdm]+|\d+(?:\.\d+)*|[a-z])\s*[:.)\-–—])/gi, '\n')
+    .replace(/\s+(?=(?:subject|course)(?:\s+name)?\s*:)/gi, '\n')
     .split(/\r?\n/)
     .flatMap((line) => line.split(/\t+|\s{2,}/))
     .map((line) => normalizeText(line).replace(/^[\s\-–—*•▪●]+/, ''))

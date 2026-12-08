@@ -41,6 +41,17 @@ PDF uploads are limited to 30 pages; split larger scanned documents before uploa
 Syllabus parsing groups topics under explicit subject names or course codes and
 splits listed topics into individual entries. If the PDF has no reliably
 identifiable subjects, the upload reports that rather than saving guessed subjects.
+Finance receipt PDFs and screenshots are parsed locally first, then opened as a
+review form; if amount or transaction type is missing and an AI provider is
+configured, it may be used to fill the gap. Transactions are saved only after
+confirmation. Multi-transaction bank statements should be reviewed and entered
+one transaction at a time.
+
+AI quizzes use the selected syllabus topics and saved notes, avoid previously
+asked questions, and validate answer choices before display. If the AI cannot
+produce enough distinct, well-formed questions, the app asks the user to retry
+instead of filling the quiz with generic placeholders. Quiz generation requires
+an AI provider configured on the server.
 
 ## Deployment
 

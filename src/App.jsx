@@ -2366,8 +2366,13 @@ function Quiz({ data, updateData }) {
       const topics = topicOverride === "all"
         ? practiceOptions.map((topic) => topic.value)
         : practiceOptions.filter((topic) => topic.id === topicOverride).map((topic) => topic.value);
+      const selectedNote = topicOverride.startsWith("note:");
+      const selectedTopicName = (selectedTopicValue || "").split(":").pop().trim().toLowerCase();
       const materials = (data.notes || [])
-        .filter((note) => topicOverride === "all" || topicOverride === `note:${note.id}` || !topicOverride.startsWith("note:"))
+        .filter((note) => topicOverride === "all"
+          || (selectedNote && topicOverride === `note:${note.id}`)
+          || (!selectedNote && selectedTopicName
+            && (note.chapter || "").trim().toLowerCase().includes(selectedTopicName)))
         .map((note) => ({ topic: note.chapter, text: note.text }));
       const response = await fetch("/api/quiz-generate", {
         method: "POST",
@@ -2853,7 +2858,7 @@ function Finance() {
     await loadFinance();
   };
 
-  const extractScreenshot = async (event) => {
+  const extractTransactionUpload = async (event) => {
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
@@ -2880,9 +2885,13 @@ function Finance() {
         date: extracted.date || "",
         note: extracted.note || "",
         recurring: false,
-        sourceType: "screenshot",
+        sourceType: "upload",
       });
-      if (!Object.values(extracted).some(Boolean)) setScreenshotNote("Couldn't read details from this image — please fill in manually.");
+      setScreenshotNote(
+        extracted.amount && extracted.type && extracted.paymentMode && extracted.date
+          ? "Review the extracted details before saving."
+          : "Some details were unclear. Review the extracted values and fill in any missing required fields."
+      );
       setShowForm(true);
     } catch (uploadError) {
       setError(uploadError.message);
@@ -2902,8 +2911,8 @@ function Finance() {
       <div className="page-header">
         <div><h1>My Finances</h1><p>Track income, spending, and money to receive or repay.</p></div>
         <div className="finance-header-actions">
-          <input ref={screenshotInputRef} className="visually-hidden" type="file" accept="image/jpeg,image/png,image/webp,application/pdf" onChange={extractScreenshot} />
-          <Button className="finance-screenshot-btn" disabled={screenshotReading} onClick={() => screenshotInputRef.current?.click()}><Upload size={16} />{screenshotReading ? "Reading screenshot…" : "Upload Screenshot"}</Button>
+          <input ref={screenshotInputRef} className="visually-hidden" type="file" accept="image/jpeg,image/png,image/webp,application/pdf,.pdf" onChange={extractTransactionUpload} />
+          <Button className="finance-screenshot-btn" disabled={screenshotReading} onClick={() => screenshotInputRef.current?.click()}><Upload size={16} />{screenshotReading ? "Reading transaction…" : "Upload Receipt / PDF"}</Button>
           <Button className="finance-add-btn" onClick={() => { setEditing(null); setScreenshotNote(""); setShowForm(true); }}>+ Add Transaction</Button>
         </div>
       </div>
@@ -2921,7 +2930,7 @@ function Finance() {
       {pending.length > 0 && <Card className="finance-pending-section"><SectionTitle title="Pending repayments" /><div className="finance-pending-list">{pending.map((transaction) => <div className="finance-pending-row" key={transaction.id}><div><strong>{transaction.counterpartyName || "Unnamed contact"}</strong><span>{typeLabel[transaction.type]} · {transaction.date}</span></div><b>{formatCurrency(transaction.amount)}</b>{overdue(transaction) && <em>Overdue</em>}<Button variant="secondary" onClick={() => updateTransaction(transaction, { status: "settled" })}>Mark settled</Button></div>)}</div></Card>}
       <Card>
         <SectionTitle title="Transaction history" action={<span className="muted small">{transactions.length} entries</span>} />
-        {transactions.length === 0 ? <Empty icon={<WalletCards size={30} />} title="No transactions yet" text="Add your first income, expense, or lending entry." action={<Button onClick={() => setShowForm(true)}>Add Transaction</Button>} /> : <div className="finance-list">{transactions.map((transaction) => <div className={`finance-row finance-${transaction.type}`} key={transaction.id}><span className="finance-type">{typeLabel[transaction.type]}</span><div className="finance-row-main"><strong>{transaction.counterpartyName || transaction.category || "Personal transaction"}{transaction.sourceType === "screenshot" && <em className="finance-source-badge">Screenshot</em>}</strong><span>{transaction.paymentMode} · {transaction.category || "Other"}{transaction.note ? ` · ${transaction.note}` : ""}</span></div><b>{formatCurrency(transaction.amount)}</b><Button variant="secondary" onClick={() => { setEditing(transaction); setShowForm(true); }}>Edit</Button><Button variant="danger" onClick={() => deleteTransaction(transaction)}>Delete</Button></div>)}</div>}
+        {transactions.length === 0 ? <Empty icon={<WalletCards size={30} />} title="No transactions yet" text="Add your first income, expense, or lending entry." action={<Button onClick={() => setShowForm(true)}>Add Transaction</Button>} /> : <div className="finance-list">{transactions.map((transaction) => <div className={`finance-row finance-${transaction.type}`} key={transaction.id}><span className="finance-type">{typeLabel[transaction.type]}</span><div className="finance-row-main"><strong>{transaction.counterpartyName || transaction.category || "Personal transaction"}{["screenshot", "upload"].includes(transaction.sourceType) && <em className="finance-source-badge">{transaction.sourceType === "upload" ? "Uploaded" : "Screenshot"}</em>}</strong><span>{transaction.paymentMode} · {transaction.category || "Other"}{transaction.note ? ` · ${transaction.note}` : ""}</span></div><b>{formatCurrency(transaction.amount)}</b><Button variant="secondary" onClick={() => { setEditing(transaction); setShowForm(true); }}>Edit</Button><Button variant="danger" onClick={() => deleteTransaction(transaction)}>Delete</Button></div>)}</div>}
       </Card>
       {showForm && <FinanceForm transaction={editing} note={screenshotNote} close={() => { setShowForm(false); setEditing(null); setScreenshotNote(""); }} save={saveTransaction} />}
     </div>
@@ -2933,7 +2942,7 @@ function FinanceForm({ transaction, note, close, save }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const update = (key, value) => setForm((current) => ({ ...current, [key]: value }));
-  return <Modal title={transaction?.sourceType === "screenshot" ? "Review extracted transaction" : transaction ? "Edit transaction" : "Add transaction"} close={close}><form className="finance-form" onSubmit={async (event) => { event.preventDefault(); setSaving(true); setError(""); try { await save(form); } catch (saveError) { setError(saveError.message); } finally { setSaving(false); } }}>
+  return <Modal title={["screenshot", "upload"].includes(transaction?.sourceType) ? "Review extracted transaction" : transaction ? "Edit transaction" : "Add transaction"} close={close}><form className="finance-form" onSubmit={async (event) => { event.preventDefault(); setSaving(true); setError(""); try { await save(form); } catch (saveError) { setError(saveError.message); } finally { setSaving(false); } }}>
     {note && <p className="finance-extraction-note">{note}</p>}
     <div className="finance-type-selector">{FINANCE_TYPES.map((type) => <button type="button" className={form.type === type ? "active" : ""} key={type} onClick={() => update("type", type)}>{type[0].toUpperCase() + type.slice(1)}</button>)}</div>
     <label>Amount<input type="number" min="0.01" step="0.01" value={form.amount} onChange={(event) => update("amount", event.target.value)} required /></label>

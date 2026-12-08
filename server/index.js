@@ -15,7 +15,9 @@ import nodemailer from "nodemailer";
 import { PDFParse } from "pdf-parse";
 import { createWorker } from "tesseract.js";
 import englishLanguageData from "@tesseract.js-data/eng";
+import { hasFinanceDetails, parseFinanceTransactionText } from "./finance-extractor.js";
 import { normalizeSyllabusSubjects, selectSyllabusSubjects } from "./syllabus-parser.js";
+import { areQuizQuestionsSimilar, isValidQuizQuestion } from "./quiz-utils.js";
 import { inflateSync } from "zlib";
 import { createHash, createHmac, randomInt, timingSafeEqual } from "crypto";
 
@@ -44,6 +46,7 @@ const OPENAI_MODEL = process.env.OPENAI_MODEL || 'gpt-4o-mini';
 const GEMINI_KEY = process.env.GEMINI_API_KEY;
 const hasGeminiKey = Boolean(GEMINI_KEY && !GEMINI_KEY.startsWith('replace-with-'));
 const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-3.6-flash';
+const hasAnthropicKey = Boolean(process.env.ANTHROPIC_API_KEY && !process.env.ANTHROPIC_API_KEY.startsWith('replace-with-'));
 const AI_RATE_LIMIT_MESSAGE = 'All AI providers are currently rate-limited, please try again in a minute';
 const aiRateLimit = rateLimit({
   windowMs: 60 * 1000,
@@ -728,7 +731,9 @@ function normalizeTransaction(input, existing = {}) {
     category: FINANCE_CATEGORIES.has(input.category) ? input.category : String(input.category ?? existing.category ?? 'Other').trim().slice(0, 80) || 'Other',
     note: String(input.note ?? existing.note ?? '').trim().slice(0, 1000),
     date, status, recurring: Boolean(input.recurring ?? existing.recurring),
-    sourceType: input.sourceType === 'screenshot' || existing.sourceType === 'screenshot' ? 'screenshot' : 'manual',
+    sourceType: ['screenshot', 'upload'].includes(input.sourceType) || ['screenshot', 'upload'].includes(existing.sourceType)
+      ? (input.sourceType === 'upload' || existing.sourceType === 'upload' ? 'upload' : 'screenshot')
+      : 'manual',
     createdAt: existing.createdAt || input.createdAt || new Date().toISOString(),
   };
 }
@@ -896,9 +901,9 @@ app.get('/api/health', async (_req, res) => {
   }
   res.json({
     ok: true,
-    aiConfigured: hasGeminiKey || hasOpenAIKey,
-    provider: hasGeminiKey ? 'gemini' : hasOpenAIKey ? 'openai' : null,
-    model: hasGeminiKey ? GEMINI_MODEL : OPENAI_MODEL,
+    aiConfigured: hasGeminiKey || hasOpenAIKey || hasAnthropicKey,
+    provider: hasGeminiKey ? 'gemini' : hasOpenAIKey ? 'openai' : hasAnthropicKey ? 'anthropic' : null,
+    model: hasGeminiKey ? GEMINI_MODEL : hasOpenAIKey ? OPENAI_MODEL : hasAnthropicKey ? 'claude-3-5-sonnet-latest' : null,
     database: databaseState,
   });
 });
@@ -1200,21 +1205,70 @@ function screenshotUploadMiddleware(req, res, next) {
   });
 }
 
-app.post('/api/finance/extract-screenshot', authMiddleware, aiRateLimit, screenshotUploadMiddleware, async (req, res) => {
-  if (!req.file) return res.status(400).json({ error: 'A screenshot file is required' });
-  if (!hasGeminiKey && !process.env.ANTHROPIC_API_KEY && !hasOpenAIKey) {
-    return res.status(503).json({ error: 'No AI provider configured for screenshot reading' });
+async function extractFinanceUploadText(file) {
+  if (file.mimetype === 'application/pdf') {
+    const parser = new PDFParse({ data: file.buffer });
+    try {
+      const extracted = (await parser.getText())?.text || '';
+      if (isUsablePdfText(extracted)) return extracted;
+    } catch (error) {
+      console.error('[Finance] PDF text extraction failed; trying OCR:', error.message || error);
+    } finally {
+      await parser.destroy();
+    }
+    return extractPdfWithLocalOcr(file.buffer);
   }
+  try {
+    const worker = await getLocalOcrWorker();
+    const result = await worker.recognize(Buffer.from(file.buffer));
+    return result.data.text || '';
+  } catch (error) {
+    console.error('[Finance] Image OCR failed:', error.message || error);
+    const ocrError = new Error('Payment image text recognition is temporarily unavailable. Please try again or enter the transaction manually.');
+    ocrError.statusCode = 503;
+    throw ocrError;
+  }
+}
 
+function normalizeFinanceExtraction(extracted) {
+  const date = String(extracted?.date || '');
+  const parsedDate = /^\d{4}-\d{2}-\d{2}$/.test(date) ? new Date(`${date}T00:00:00.000Z`) : null;
+  return {
+    amount: Number.isFinite(Number(extracted?.amount)) && Number(extracted.amount) > 0 ? Number(extracted.amount) : null,
+    date: parsedDate && !Number.isNaN(parsedDate.getTime()) && parsedDate.toISOString().slice(0, 10) === date ? date : null,
+    paymentMode: PAYMENT_MODES.has(extracted?.paymentMode) ? extracted.paymentMode : null,
+    counterpartyName: extracted?.counterpartyName ? String(extracted.counterpartyName).trim().slice(0, 160) : null,
+    note: extracted?.note ? String(extracted.note).trim().slice(0, 1000) : null,
+    type: FINANCE_TYPES.has(extracted?.type) && extracted.type !== 'lent' && extracted.type !== 'borrowed' ? extracted.type : null,
+  };
+}
+
+const financeUploadLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 10,
+  keyGenerator: (req) => req.user?.email || req.ip || 'anonymous',
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  message: { error: 'Too many receipt uploads. Please wait a minute and try again.' },
+});
+
+app.post('/api/finance/extract-screenshot', authMiddleware, financeUploadLimiter, screenshotUploadMiddleware, async (req, res) => {
+  if (!req.file) return res.status(400).json({ error: 'A screenshot file is required' });
   const mediaType = req.file.mimetype;
-  const extractionPrompt = `Extract payment details visible in this screenshot. Return ONLY valid JSON with exactly these keys:
+  const extractionPrompt = `Extract the single transaction shown in this receipt, payment screenshot, or statement. Do not use an account balance, statement balance, reference number, or unrelated transaction. Return ONLY valid JSON with exactly these keys:
 {"amount": number|null, "date": "YYYY-MM-DD"|null, "paymentMode": "Cash"|"UPI"|"Bank Transfer"|"Card"|"Other"|null, "counterpartyName": string|null, "note": string|null, "type": "income"|"expense"|null}
 Use null when a value is not visible. Type is expense when money was sent and income when money was received. Do not invent values.`;
+  let localExtraction = null;
   try {
-    let text = '';
-    let rateLimitedProviders = 0;
-    let totalConfigured = 0;
-    if (process.env.ANTHROPIC_API_KEY) {
+    const documentText = await extractFinanceUploadText(req.file);
+    let extracted = parseFinanceTransactionText(documentText);
+    localExtraction = extracted;
+    const aiConfigured = hasGeminiKey || hasAnthropicKey || hasOpenAIKey;
+    if (aiConfigured && (!extracted.amount || !extracted.type)) {
+      let text = '';
+      let rateLimitedProviders = 0;
+      let totalConfigured = 0;
+      if (hasAnthropicKey) {
       totalConfigured += 1;
       const content = mediaType === 'application/pdf'
         ? [{ type: 'document', source: { type: 'base64', media_type: mediaType, data: req.file.buffer.toString('base64') } }, { type: 'text', text: extractionPrompt }]
@@ -1265,20 +1319,35 @@ Use null when a value is not visible. Type is expense when money was sent and in
         throw new Error(`OpenAI request failed (${response.status})`);
       }
     }
-    if (!text && rateLimitedProviders > 0 && rateLimitedProviders === totalConfigured) return rateLimitError(res);
-    const extracted = parseAiJson(text);
-    if (!extracted || typeof extracted !== 'object') return res.status(500).json({ error: 'AI returned invalid screenshot details' });
-    return res.json({ extracted: {
-      amount: Number.isFinite(Number(extracted.amount)) && Number(extracted.amount) > 0 ? Number(extracted.amount) : null,
-      date: /^\d{4}-\d{2}-\d{2}$/.test(String(extracted.date || '')) ? extracted.date : null,
-      paymentMode: PAYMENT_MODES.has(extracted.paymentMode) ? extracted.paymentMode : null,
-      counterpartyName: extracted.counterpartyName ? String(extracted.counterpartyName).trim().slice(0, 160) : null,
-      note: extracted.note ? String(extracted.note).trim().slice(0, 1000) : null,
-      type: FINANCE_TYPES.has(extracted.type) && extracted.type !== 'lent' && extracted.type !== 'borrowed' ? extracted.type : null,
-    } });
+      if (!text && rateLimitedProviders > 0 && rateLimitedProviders === totalConfigured) {
+        if (!hasFinanceDetails(extracted)) return rateLimitError(res);
+      } else if (text) {
+        try {
+          const aiExtracted = parseAiJson(text);
+          if (aiExtracted && typeof aiExtracted === 'object') {
+            extracted = Object.fromEntries(
+              Object.entries(normalizeFinanceExtraction(aiExtracted))
+                .map(([key, value]) => [key, value ?? extracted[key] ?? null])
+            );
+          }
+        } catch (error) {
+          console.warn('[Finance] AI returned invalid transaction details; using locally extracted values:', error.message || error);
+        }
+      }
+    }
+    extracted = normalizeFinanceExtraction(extracted);
+    if (!hasFinanceDetails(extracted)) {
+      return res.status(422).json({ error: 'Could not identify transaction details in this file. Upload a clear receipt or enter the transaction manually.' });
+    }
+    return res.json({ extracted });
   } catch (error) {
     console.error('Finance screenshot extraction failed:', error);
-    return res.status(500).json({ error: 'Unable to read payment details from this screenshot' });
+    if (hasFinanceDetails(localExtraction)) return res.json({ extracted: normalizeFinanceExtraction(localExtraction) });
+    return res.status(error.statusCode || 500).json({
+      error: [413, 429, 503].includes(error.statusCode)
+        ? error.message
+        : 'Unable to read payment details from this file. Please try another PDF or image.',
+    });
   }
 });
 
@@ -1343,33 +1412,47 @@ app.get('/api/finance/summary', authMiddleware, async (req, res) => {
 app.post('/api/quiz-generate', authMiddleware, aiRateLimit, async (req, res) => {
   try {
     const topics = Array.isArray(req.body?.topics) ? req.body.topics.filter(Boolean) : [];
-  const pool = topics.length ? [...new Set(topics)] : ['Data Structures', 'DBMS', 'Computer Networks'];
-  const materials = Array.isArray(req.body?.materials) ? req.body.materials : [];
-  const count = Math.max(1, Math.min(10, Number(req.body?.count) || 5));
-  const email = req.user?.email || 'anonymous';
-  const used = new Set(await loadQuizHistoryForEmail(email));
-  const cacheKey = quizCacheKey(pool, materials);
-  const cached = (await loadCachedQuizQuestions(cacheKey))
-    .filter((question) => question && typeof question.question === 'string' && !used.has(question.question));
-  if (cached.length >= count) {
-    const questions = cached.slice(0, count).map((question, index) => ({
-      ...question,
-      id: `cached-${Date.now()}-${index}`,
-    }));
-    await saveQuizHistoryForEmail(email, [...used, ...questions.map((question) => question.question)]);
-    return res.json({ questions, cached: true });
-  }
+    const pool = [...new Set(topics.map((topic) => String(topic).trim()).filter(Boolean))];
+    if (!pool.length) return res.status(400).json({ error: 'Select at least one topic before generating a quiz.' });
+    const materials = Array.isArray(req.body?.materials) ? req.body.materials : [];
+    const count = Math.max(1, Math.min(10, Number(req.body?.count) || 5));
+    const email = req.user?.email || 'anonymous';
+    const history = await loadQuizHistoryForEmail(email);
+    const previousQuestions = Array.isArray(history) ? history : [];
+    const cacheKey = quizCacheKey(pool, materials);
+    const cached = (await loadCachedQuizQuestions(cacheKey)).filter((question) =>
+      isValidQuizQuestion(question)
+      && !previousQuestions.some((previous) => areQuizQuestionsSimilar(question.question, previous))
+    );
+    if (cached.length >= count) {
+      const questions = cached.slice(0, count).map((question, index) => ({
+        ...question,
+        id: `cached-${Date.now()}-${index}`,
+      }));
+      await saveQuizHistoryForEmail(email, [...previousQuestions, ...questions.map((question) => question.question)]);
+      return res.json({ questions, cached: true });
+    }
 
-  const materialText = materials
-    .map((material) => `${material.topic}: ${String(material.text || '').slice(0, 12000)}`)
-    .join('\n\n');
-  const quizPrompt = `Create exactly ${count} important, distinct multiple-choice questions ONLY about these selected topics: ${pool.join(', ')}.
-Return ONLY valid JSON in this exact shape: {"questions":[{"topic":"topic name","question":"...","options":["...","...","...","..."],"answer":0}]}.
-The answer must be the zero-based index of the correct option. Make every question materially different, cover different concepts, and never repeat or paraphrase these previous questions: ${JSON.stringify([...used].slice(-30))}
+    const materialText = materials
+      .map((material) => `${String(material.topic || 'Study notes').slice(0, 160)}:\n${String(material.text || '').slice(0, 12000)}`)
+      .join('\n\n');
+    const quizPrompt = `Act as a rigorous university instructor. Create exactly ${count} challenging, useful multiple-choice questions for an undergraduate exam.
+Use ONLY the selected topics and supplied notes. Test understanding and application using short scenarios, process tracing, interpretation, comparisons, or small problems. Include at most one straightforward definition or recall question. Avoid generic study-advice questions, trivial facts, and questions answerable without knowing the subject.
+Each question must be clear and self-contained, have exactly four distinct and plausible answer options from the same conceptual category, and have exactly one defensibly correct answer. Distractors should reflect realistic misconceptions, not obviously absurd choices. Vary the correct option position. Do not make the correct option consistently longer or more specific. Avoid "all/none of the above", trick wording, duplicated questions, and paraphrases of previous questions.
+Return ONLY valid JSON in this shape: {"questions":[{"topic":"one selected topic","question":"A substantive question ending in ?","options":["plausible option 1","plausible option 2","plausible option 3","plausible option 4"],"answer":0}]}.
+The answer is the zero-based index of the single correct option. Use a topic value exactly as listed below. Do not invent facts; if one topic lacks enough information for a reliable question, choose another selected topic.
 
-Chapter notes:
-${materialText || 'No chapter notes supplied.'}`;
-  try {
+SELECTED TOPICS:
+${pool.map((topic, index) => `${index + 1}. ${topic}`).join('\n')}
+
+PREVIOUS QUESTIONS — do not repeat or closely paraphrase:
+${JSON.stringify(previousQuestions.slice(-50))}
+
+STUDY NOTES:
+${materialText || 'No additional notes supplied. Use standard, well-established knowledge only for the selected topics.'}`;
+    if (!hasGeminiKey && !hasAnthropicKey && !hasOpenAIKey) {
+      return res.status(503).json({ error: 'AI quiz generation is unavailable because no AI provider is configured. Configure an AI provider and try again.' });
+    }
     let payload;
     let rateLimitedProviders = 0;
     let totalConfigured = 0;
@@ -1379,7 +1462,10 @@ ${materialText || 'No chapter notes supplied.'}`;
         const response = await requestProvider('gemini', `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(GEMINI_KEY)}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ contents: [{ parts: [{ text: quizPrompt }] }] }),
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: quizPrompt }] }],
+            generationConfig: { temperature: 0.85, responseMimeType: 'application/json' },
+          }),
         }, '/api/quiz-generate');
         if (response.status === 429) {
           rateLimitedProviders += 1;
@@ -1393,14 +1479,15 @@ ${materialText || 'No chapter notes supplied.'}`;
         }
       }
     }
-    if (!payload && process.env.ANTHROPIC_API_KEY) {
+    if (!payload && hasAnthropicKey) {
       totalConfigured += 1;
       const response = await requestProvider('anthropic', 'https://api.anthropic.com/v1/messages', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-api-key': process.env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
         body: JSON.stringify({
           model: 'claude-sonnet-5',
-          max_tokens: 1800,
+          max_tokens: 3000,
+          temperature: 0.85,
           messages: [{ role: 'user', content: quizPrompt }],
         }),
       }, '/api/quiz-generate');
@@ -1420,6 +1507,7 @@ ${materialText || 'No chapter notes supplied.'}`;
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${OPENAI_KEY}` },
         body: JSON.stringify({
           model: OPENAI_MODEL,
+          temperature: 0.85,
           messages: [{ role: 'user', content: quizPrompt }],
           response_format: { type: 'json_object' },
         }),
@@ -1433,137 +1521,34 @@ ${materialText || 'No chapter notes supplied.'}`;
       }
     }
     if (!payload && rateLimitedProviders > 0 && rateLimitedProviders === totalConfigured) return rateLimitError(res);
-    const aiQuestions = payload?.questions;
-    if (Array.isArray(aiQuestions) && aiQuestions.length) {
-      const questionTexts = new Set();
-      const questions = aiQuestions.filter((question) =>
-        question && typeof question.question === 'string' && Array.isArray(question.options)
-        && question.options.length === 4 && Number.isInteger(question.answer)
-        && question.answer >= 0 && question.answer < 4
-      ).map((question, index) => ({
-        id: `generated-${Date.now()}-${index}`,
-        topic: pool.find((topic) => String(question.topic || '').toLowerCase().includes(String(topic).toLowerCase())) || pool[index % pool.length],
-        question: question.question.trim(),
-        options: question.options.map((option) => String(option)),
-        answer: question.answer,
-      })).filter((question) => {
-        const key = question.question.toLowerCase().replace(/\s+/g, ' ').trim();
-        if (!key || used.has(question.question) || questionTexts.has(key)) return false;
-        questionTexts.add(key);
-        return true;
-      }).slice(0, count);
-      if (questions.length >= count) {
-        await saveCachedQuizQuestions(cacheKey, questions.map(({ id: _id, ...question }) => question));
-        await saveQuizHistoryForEmail(email, [...used, ...questions.map((question) => question.question)]);
-        return res.json({ questions, cached: false });
-      }
+    const generated = Array.isArray(payload?.questions) ? payload.questions : [];
+    const questions = [];
+    for (const candidate of generated) {
+      if (!isValidQuizQuestion(candidate)) continue;
+      if (previousQuestions.some((previous) => areQuizQuestionsSimilar(candidate.question, previous))) continue;
+      if (questions.some((question) => areQuizQuestionsSimilar(candidate.question, question.question))) continue;
+      const requestedTopic = pool.find((topic) => String(candidate.topic || '').trim().toLowerCase() === topic.toLowerCase());
+      if (!requestedTopic) continue;
+      questions.push({
+        id: `generated-${Date.now()}-${questions.length}`,
+        topic: requestedTopic,
+        question: candidate.question.trim(),
+        options: candidate.options.map((option) => String(option).trim()),
+        answer: candidate.answer,
+      });
+      if (questions.length === count) break;
     }
+    if (questions.length < count) {
+      return res.status(502).json({ error: 'The AI did not return enough clear, distinct, topic-relevant questions. Please try generating the quiz again.' });
+    }
+    await saveCachedQuizQuestions(cacheKey, questions.map(({ id: _id, ...question }) => question));
+    await saveQuizHistoryForEmail(email, [...previousQuestions, ...questions.map((question) => question.question)]);
+    return res.json({ questions, cached: false });
   } catch (error) {
-    console.error('AI quiz generation failed; using local questions:', error);
+    console.error('AI quiz generation failed:', error);
+    return res.status(502).json({ error: 'AI could not generate a reliable quiz right now. Please try again.' });
   }
 
-  const questionTemplates = [
-    {
-      matches: ['sql', 'dbms', 'database'],
-      question: 'Which SQL clause filters rows before grouping?',
-      options: ['WHERE', 'ORDER BY', 'GROUP BY', 'HAVING'],
-      answer: 0,
-    },
-    {
-      matches: ['sql', 'dbms', 'database'],
-      question: 'Which SQL operation combines rows from related tables?',
-      options: ['JOIN', 'SORT', 'CAST', 'INDEX'],
-      answer: 0,
-    },
-    {
-      matches: ['normalization'],
-      question: 'Which normal form removes partial functional dependency?',
-      options: ['1NF', '2NF', '3NF', 'BCNF'],
-      answer: 1,
-    },
-    {
-      matches: ['normalization'],
-      question: 'Which normal form removes transitive dependencies?',
-      options: ['1NF', '2NF', '3NF', '4NF'],
-      answer: 2,
-    },
-    {
-      matches: ['array', 'linked', 'stack', 'queue', 'tree', 'data structure'],
-      question: 'Which data structure follows the LIFO principle?',
-      options: ['Queue', 'Stack', 'Heap', 'Graph'],
-      answer: 1,
-    },
-    {
-      matches: ['array', 'linked', 'stack', 'queue', 'tree', 'data structure'],
-      question: 'Which structure processes elements in FIFO order?',
-      options: ['Stack', 'Queue', 'Tree', 'Heap'],
-      answer: 1,
-    },
-    {
-      matches: ['network', 'osi', 'tcp', 'routing'],
-      question: 'How many layers are in the OSI model?',
-      options: ['4', '5', '7', '8'],
-      answer: 2,
-    },
-    {
-      matches: ['network', 'osi', 'tcp', 'routing'],
-      question: 'Which protocol provides reliable, ordered transport?',
-      options: ['IP', 'UDP', 'TCP', 'ARP'],
-      answer: 2,
-    },
-  ];
-  const candidatePool = pool;
-  const shuffledPool = [...candidatePool];
-  for (let i = shuffledPool.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [shuffledPool[i], shuffledPool[j]] = [shuffledPool[j], shuffledPool[i]];
-  }
-  const genericTemplates = [
-    (topic) => ({ question: `Which statement best describes ${topic}?`, options: [`It is a core concept in ${topic}`, 'It is unrelated to computing', 'It is only a hardware component', 'It cannot be tested'], answer: 0 }),
-    (topic) => ({ question: `What is a useful way to study ${topic}?`, options: ['Practice and explain examples', 'Avoid practicing', 'Memorize without understanding', 'Skip all examples'], answer: 0 }),
-    (topic) => ({ question: `Which approach helps build confidence in ${topic}?`, options: ['Apply it to a small problem', 'Ignore feedback', 'Only read the title', 'Avoid revising it'], answer: 0 }),
-    (topic) => ({ question: `Which activity best checks understanding of ${topic}?`, options: ['Explain it with an example', 'Read only the heading', 'Skip difficult parts', 'Avoid questions'], answer: 0 }),
-    (topic) => ({ question: `What should a learner do after making an error in ${topic}?`, options: ['Review the reasoning and try again', 'Ignore the error', 'Delete the notes', 'Stop practicing'], answer: 0 }),
-  ];
-  const fallbackQuestions = Array.from({ length: count * 3 }, (_, index) => {
-    const topic = shuffledPool[index % shuffledPool.length];
-    const matchingTemplates = questionTemplates.filter(({ matches }) =>
-      matches.some((match) => topic.toLowerCase().includes(match))
-    );
-    const unusedTemplates = matchingTemplates.filter((candidate) => !used.has(candidate.question));
-    const availableGeneric = genericTemplates
-      .map((createQuestion) => createQuestion(topic))
-      .filter((candidate) => !used.has(candidate.question));
-    const templates = unusedTemplates.length ? unusedTemplates : availableGeneric.length ? availableGeneric : matchingTemplates;
-    const template = templates[Math.floor(Math.random() * templates.length)]
-      || availableGeneric[Math.floor(Math.random() * availableGeneric.length)]
-      || genericTemplates[index % genericTemplates.length](topic);
-    const question = {
-      id: `generated-${Date.now()}-${index}`,
-      topic,
-      question: template.question,
-      options: template.options,
-      answer: template.answer,
-    };
-    return question;
-  });
-  const uniqueQuestions = [];
-  const fallbackSeen = new Set(used);
-  for (const question of fallbackQuestions) {
-    if (fallbackSeen.has(question.question)) continue;
-    fallbackSeen.add(question.question);
-    uniqueQuestions.push(question);
-    if (uniqueQuestions.length === count) break;
-  }
-  const questions = uniqueQuestions;
-  if (questions.length < count) return res.status(502).json({ error: 'Unable to generate enough unique questions for this topic. Please try again.' });
-  await saveCachedQuizQuestions(cacheKey, questions.map(({ id: _id, ...question }) => question));
-  await saveQuizHistoryForEmail(email, [...new Set([...used, ...questions.map((question) => question.question)])]);
-    return res.json({ questions });
-  } catch (error) {
-    console.error('Quiz generation route failed:', error);
-    return res.status(500).json({ error: 'Quiz generation failed. Please try again.' });
-  }
 });
 
 // Non-streaming AI endpoint (requires auth)

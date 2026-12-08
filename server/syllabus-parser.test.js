@@ -139,3 +139,39 @@ test('does not guess each unstructured syllabus line is a separate subject', () 
     First topic, second topic, third topic
   `), []);
 });
+
+test('splits numbered and sentence-separated topics while excluding syllabus metadata', () => {
+  const subjects = parseSyllabusText(`
+    CS401 - Algorithms
+    Unit I: Complexity analysis, asymptotic notation.
+    1. Control statements
+    University guidelines
+    Credits: 4
+    Page 1
+    Assessment: Internal marks 30
+    Sorting methods; searching methods
+  `);
+
+  assert.equal(subjects.length, 1);
+  assert.deepEqual(subjects[0].topics.map(({ name }) => name), [
+    'Complexity analysis',
+    'asymptotic notation',
+    'Control statements',
+    'Sorting methods',
+    'searching methods',
+  ]);
+});
+
+test('splits unit headings and topic lists when PDF extraction flattens them onto one line', () => {
+  const subjects = parseSyllabusText(
+    'CSE410 - Algorithm Design Unit I: Greedy method, dynamic programming. Unit II: Graph algorithms, shortest paths.'
+  );
+
+  assert.equal(subjects.length, 1);
+  assert.deepEqual(subjects[0].topics.map(({ name }) => name), [
+    'Greedy method',
+    'dynamic programming',
+    'Graph algorithms',
+    'shortest paths',
+  ]);
+});
