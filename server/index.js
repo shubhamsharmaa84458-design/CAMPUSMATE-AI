@@ -1425,7 +1425,7 @@ app.post('/api/ai', authMiddleware, aiRateLimit, async (req, res) => {
     const { prompt, context } = req.body || {};
     if (!prompt) return res.status(400).json({ error: 'Missing prompt' });
 
-    const systemMsg = `You are CampusMate AI, a helpful study assistant aware of the user's tracked subjects, weak topics, and planner. Use the provided context to tailor concise study advice.`;
+    const systemMsg = `You are EduNova AI, a helpful study assistant aware of the user's tracked subjects, weak topics, and planner. Use the provided context to tailor concise study advice.`;
     let reply = '';
     let rateLimitedCount = 0;
     let totalConfigured = 0;
@@ -1566,7 +1566,7 @@ async function streamOpenAI(prompt, context, res, route = '/api/ai-stream-v2') {
     body: JSON.stringify({
       model: OPENAI_MODEL,
       messages: [
-        { role: 'system', content: 'You are CampusMate AI, a helpful study assistant aware of the user context.' },
+        { role: 'system', content: 'You are EduNova AI, a helpful study assistant aware of the user context.' },
         { role: 'user', content: `${JSON.stringify(context || {})}\n\nUser: ${prompt}` },
       ],
       stream: true,
@@ -1622,7 +1622,7 @@ async function streamAnthropic(prompt, context, res, route = '/api/ai-stream-v2'
       model: 'claude-sonnet-5',
       max_tokens: 500,
       stream: true,
-      system: 'You are CampusMate AI, a helpful study assistant aware of the user context.',
+      system: 'You are EduNova AI, a helpful study assistant aware of the user context.',
       messages: [{ role: 'user', content: `${JSON.stringify(context || {})}\n\nUser: ${prompt}` }],
     }),
   };
@@ -1670,7 +1670,7 @@ async function streamGemini(prompt, context, res, route = '/api/ai-stream-v2') {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      systemInstruction: { parts: [{ text: 'You are CampusMate AI, a helpful study assistant aware of the user context.' }] },
+      systemInstruction: { parts: [{ text: 'You are EduNova AI, a helpful study assistant aware of the user context.' }] },
       contents: [{ parts: [{ text: `${JSON.stringify(context || {})}\n\nUser: ${prompt}` }] }],
     }),
   };
@@ -1778,7 +1778,7 @@ app.post('/api/ai-v2', authMiddleware, aiRateLimit, async (req, res) => {
   try {
     const { prompt, context } = req.body || {};
     if (!prompt) return res.status(400).json({ error: 'Missing prompt' });
-    const systemMsg = `You are CampusMate AI, a helpful study assistant aware of the user's tracked subjects, weak topics, and planner.`;
+    const systemMsg = `You are EduNova AI, a helpful study assistant aware of the user's tracked subjects, weak topics, and planner.`;
 
     let reply = '';
     let rateLimitedCount = 0;
@@ -2083,5 +2083,5 @@ if (fs.existsSync(distDir)) {
 
 const port = process.env.PORT || 5174;
 app.listen(port, () => {
-  console.log(`CampusMate AI proxy running on http://localhost:${port}`);
+  console.log(`EduNova AI server running on http://localhost:${port}`);
 });

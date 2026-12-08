@@ -347,7 +347,7 @@ function Auth({ onLogin }) {
             <GraduationCap size={26} />
           </div>
           <div>
-            <h1>CampusMate AI</h1>
+            <h1>EduNova AI</h1>
             <p>Smart college companion</p>
           </div>
         </div>
@@ -478,9 +478,9 @@ function Sidebar({ view, user, logout, navigate }) {
       <aside className={`sidebar ${mobile ? "show" : ""}`}>
         <div className="sidebar-brand">
           <div className="brand-icon small-icon">
-            <img src="/logo.svg" alt="CampusMate" style={{ width: 22, height: 22 }} />
+            <img src="/logo.svg" alt="EduNova AI" style={{ width: 22, height: 22 }} />
           </div>
-          <span>CampusMate</span>
+          <span>EduNova AI</span>
         </div>
 
         <nav>
@@ -1429,7 +1429,7 @@ function Planner({ data, updateData }) {
           <Empty
             icon={<CalendarDays size={35} />}
             title="Your planner is empty"
-            text="Create a task or let CampusMate build a focus plan from weak topics."
+            text="Create a task or let EduNova AI build a focus plan from weak topics."
             action={
               <Button onClick={createSmartPlan}>
                 <Sparkles size={16} />
@@ -1901,7 +1901,7 @@ function Assistant({ data, updateData, user }) {
             <Sparkles size={22} />
           </div>
           <div>
-            <strong>CampusMate AI</strong>
+            <strong>EduNova AI</strong>
             <span><i /> Ready to help</span>
           </div>
         </div>
@@ -1949,8 +1949,8 @@ function Assistant({ data, updateData, user }) {
           <input
             value={message}
             onChange={(e) => setMessage(e.target.value)}
-            placeholder="Ask CampusMate..."
-            aria-label="Ask CampusMate"
+            placeholder="Ask EduNova AI..."
+            aria-label="Ask EduNova AI"
           />
 
           <Button type="submit" disabled={!message.trim()}>
@@ -2419,7 +2419,7 @@ function Quiz({ data, updateData }) {
             <Brain size={40} />
           </div>
 
-          <h2>CampusMate CS Quiz</h2>
+          <h2>EduNova AI CS Quiz</h2>
 
           <p>
             Test yourself with questions from DSA, DBMS and

@@ -1,5 +1,5 @@
 // Initialize a global fetch wrapper that injects Authorization: Bearer <token>
-// This ensures any fetch call from the app sends the campusmate_token when available.
+// The legacy campusmate_token key is retained so existing sessions keep working.
 (function() {
   if (typeof window === 'undefined' || !window.fetch) return;
   try {
